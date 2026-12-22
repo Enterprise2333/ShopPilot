@@ -12,18 +12,28 @@ class SDKTests(unittest.IsolatedAsyncioTestCase):
     async def test_tool_roundtrip(self):
         import httpx
         requests = []
+        steps = [
+            ("查询 L001", "get_product_detail", {"product_id": "L001"}, "1135"),
+            ("它多重？", None, {}, "1135"),
+            ("拍飞机，A7M3 限 8000", "search_products",
+             {"category": "lens", "query": "航空", "max_price": 8000, "camera_id": "C001",
+              "prefer_light": True}, "7499"),
+            ("查两款详情", "get_product_details", {"product_ids": ["L001", "L002"]}, "1725"),
+            ("比较重量", "compare_products", {"product_ids": ["L001", "L002"]}, "590"),
+            ("C001 和 L007 呢", "check_compatibility",
+             {"camera_id": "C001", "lens_id": "L007"}, "crop_required"),
+        ]
 
         def handle(req):
             data = json.loads(req.content)
             requests.append(data)
-            message = {"role": "assistant", "content": "1135 克", "reasoning_content": "test"}
+            message = {"role": "assistant", "content": expected, "reasoning_content": "test"}
             finish = "stop"
-            if len(requests) == 1:
+            if name and len(requests) == start + 1:
                 finish = "tool_calls"
                 message.update(content=None, tool_calls=[{
-                    "id": "call_1", "type": "function",
-                    "function": {"name": "get_product_detail",
-                                 "arguments": '{"product_id":"L001"}'},
+                    "id": f"call_{start}", "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(args)},
                 }])
             return httpx.Response(200, json={
                 "id": "test", "object": "chat.completion", "created": 1,
@@ -34,15 +44,21 @@ class SDKTests(unittest.IsolatedAsyncioTestCase):
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
             chat = Session(Settings(mode="deepseek", key="not-a-key"), http_client=client)
-            turn = await chat.ask("查询 L001")
-            self.assertEqual(turn.tools, (("get_product_detail", "L001", "OK"),))
-            self.assertIn("1135", turn.answer)
-            await chat.ask("它多重？")
-        self.assertEqual(len(requests), 3)
-        self.assertTrue(any(t["function"]["name"] == "get_product_detail"
-                            for t in requests[0]["tools"]))
-        self.assertTrue(any(m["role"] == "tool" and "1135" in str(m["content"])
-                            for m in requests[1]["messages"]))
+            for question, name, args, expected in steps:
+                start = len(requests)
+                turn = await chat.ask(question)
+                self.assertEqual(len(requests) - start, 2 if name else 1)
+                self.assertIn(expected, turn.answer)
+                if name:
+                    self.assertEqual([t[0] for t in turn.tools], [name])
+                    messages = requests[-1]["messages"]
+                    self.assertEqual(messages[-1]["role"], "tool")
+                    self.assertIn(expected, str(messages[-1]["content"]))
+        schemas = {t["function"]["name"]: t["function"]["parameters"]
+                   for t in requests[0]["tools"]}
+        for _, tool, args, _ in steps:
+            if tool:
+                self.assertTrue(args.keys() <= schemas[tool]["properties"].keys())
         self.assertIn("查询 L001", str(requests[-1]["messages"]))
 
 
@@ -58,5 +74,10 @@ class BrowserTests(unittest.TestCase):
         self.assertFalse(at.exception)
         self.assertEqual(len(at.chat_message), 4)
         self.assertIn("1725", at.text[-1].value)
+        at.chat_input[0].set_value("搜索 镜头 航空 预算=8000 机身=C001").run()
+        self.assertFalse(at.exception)
+        self.assertIn("共 2 款", at.text[-1].value)
+        at.chat_input[0].set_value("对比 L001 L002").run()
+        self.assertIn("+590 克", at.text[-1].value)
         at.button[0].click().run()
         self.assertFalse(at.chat_message)
