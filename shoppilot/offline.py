@@ -1,6 +1,8 @@
 """Small command grammar to exercise real tools without an API key."""
 import re
 
+from .catalog import CONSTRAINT
+
 FIELDS = {"预算": "max_price", "最低": "min_price", "目标": "target_price",
           "限重": "max_weight_g", "数量": "limit", "机身": "camera_id",
           "品牌": "brand", "卡口": "mount", "成色": "condition"}
@@ -31,9 +33,11 @@ def filters(words):
             if field == "condition":
                 value = STATES.get(value, value)
             elif field not in ("camera_id", "brand", "mount"):
+                if not re.fullmatch(r"[0-9]+", value):
+                    raise ValueError
                 value = int(value)
             opts[field] = value
-        elif word.startswith(tuple(FIELDS)) or re.search(r"[=＝<>≤≥元克]", word):
+        elif word.startswith(tuple(FIELDS)) or CONSTRAINT.search(word):
             raise ValueError
         else:
             query.append(word)
@@ -81,6 +85,8 @@ class Offline:
                 return "请选择操作，例如「对比 L001 L002」。"
             if codes:
                 code = codes[0]
+            elif re.search(r"[CcLl]\d", message):
+                return ERRORS["INVALID_ID"]
             elif previous and any(x in message for x in ("它", "重量", "价格", "多重", "多少钱")):
                 code = previous
             else:

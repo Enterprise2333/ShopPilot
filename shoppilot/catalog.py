@@ -4,13 +4,25 @@ import sqlite3
 from contextlib import closing
 
 from .ranking import rank
-from .seed import DB, initialize
+from .seed import APP_ID, DB, VERSION, initialize
+
+
+# Query text is for relevance only. Never treat explicit limits as optional words.
+CONSTRAINT = re.compile(
+    r"预算|限重|以内|以下|以上|不超|不低|至多|至少|低于|高于|全新|二手|卡口|成色|"
+    r"[=＝<>≤≥元克¥￥]|(?<![a-z0-9])(?:c[0-9]{3}|[0-9]{4,}|[0-9]+(?:kg|g|块|万))"
+    r"(?![a-z0-9])", re.I,
+)
+
 
 
 def _read(sql, args):
-    if not DB.exists():
+    if not DB.exists() or not DB.stat().st_size:
         initialize(DB)
     with closing(sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True)) as conn:
+        if (conn.execute("PRAGMA application_id").fetchone()[0] != APP_ID
+                or conn.execute("PRAGMA user_version").fetchone()[0] != VERSION):
+            raise ValueError("无法识别该商品库或版本。")
         conn.row_factory = sqlite3.Row
         return [dict(row, demo=True) for row in conn.execute(sql, args)]
 
@@ -116,6 +128,10 @@ def search_products(category: str, query: str = "", max_price: int | None = None
     """
     if not all(isinstance(x, str) and len(x) <= 120
                for x in (category, query, camera_id, brand, condition, mount)):
+        return {"error": "INVALID_FILTER"}
+    if CONSTRAINT.search(query):
+        return {"error": "USE_STRUCTURED_FILTERS"}
+    if any(x and not x.strip() for x in (brand, mount)):
         return {"error": "INVALID_FILTER"}
     if category not in ("lens", "camera") or condition not in ("", "new", "used"):
         return {"error": "INVALID_FILTER"}

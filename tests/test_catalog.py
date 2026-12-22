@@ -43,6 +43,18 @@ class Catalog(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT name FROM sqlite_master").fetchall(), [("mine",)])
 
+    def test_reject_foreign_catalog_on_read(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("CREATE TABLE catalog (product_id TEXT)")
+        with self.assertRaises(ValueError):
+            get_product_detail("L001")
+
+    def test_structured_limits(self):
+        for query in ("航空 8000以内", "拍飞机 C001", "航空 只要全新", "航空 8000", "航空 1kg"):
+            self.assertEqual(search_products("lens", query), {"error": "USE_STRUCTURED_FILTERS"})
+        self.assertEqual(search_products("lens", brand="  "), {"error": "INVALID_FILTER"})
+        self.assertTrue(search_products("lens", "100-400 mm")["items"])
+
     def test_all_pairs_match_search(self):
         for n in range(1, 21):
             camera = f"C{n:03}"
@@ -147,5 +159,6 @@ class Demo(unittest.IsolatedAsyncioTestCase):
 
     async def test_reject_malformed_limits(self):
         s = Session(Settings())
-        for text in ("预算=8000 预算=9000", "预算=一万", "预算8000", "限重＝1200", "未知=1"):
+        for text in ("预算=8000 预算=9000", "预算=一万", "预算8000", "限重＝1200", "未知=1",
+                     "8000以内", "C001", "只要全新", "预算=1_0000"):
             self.assertFalse((await s.ask("搜索 镜头 航空 " + text)).tools)

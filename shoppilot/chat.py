@@ -20,11 +20,11 @@ class Settings:
     def __post_init__(self):
         if self.mode not in ("mock", "deepseek"):
             raise ValueError("SHOPPILOT_MODE 仅支持 mock 或 deepseek")
-        if self.mode == "deepseek" and not self.key.strip():
+        if self.mode == "deepseek" and (not self.key or not self.key.strip()):
             raise ValueError("DeepSeek 模式需要 DEEPSEEK_API_KEY，请在本地 .env 设置。")
-        if not self.model.strip() or not 1 <= self.timeout <= 180:
+        if not self.model or not self.model.strip() or not 1 <= self.timeout <= 180:
             raise ValueError("模型名不能为空，超时范围为 1–180 秒。")
-        if self.url.rstrip("/") not in ("https://api.deepseek.com", "https://api.deepseek.com/v1"):
+        if not self.url or self.url.rstrip("/") not in ("https://api.deepseek.com", "https://api.deepseek.com/v1"):
             raise ValueError("仅允许 DeepSeek 官方 HTTPS 地址。")
 
     @classmethod

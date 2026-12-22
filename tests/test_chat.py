@@ -10,7 +10,7 @@ from shoppilot.chat import Session, Settings, describe_error
 class Configuration(unittest.TestCase):
     def test_validation(self):
         for kwargs in [dict(mode="x"), dict(mode="deepseek"), dict(timeout=0),
-                       dict(url="http://example.org"), dict(model=" ")]:
+                       dict(url="http://example.org"), dict(model=" "), dict(url=None), dict(model=None)]:
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 Settings(**kwargs)
 
@@ -55,6 +55,11 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         result = await self.s.ask("L999")
         self.assertIn("未找到", result.answer)
         self.assertEqual(result.tools[0][-1], "NOT_FOUND")
+        self.assertFalse((await self.s.ask("它多重")).tools)
+
+    async def test_malformed_sku_does_not_reuse_previous_id(self):
+        await self.s.ask("L001")
+        self.assertFalse((await self.s.ask("L002X 价格")).tools)
         self.assertFalse((await self.s.ask("它多重")).tools)
 
     async def test_multiple(self):

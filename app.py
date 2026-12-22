@@ -8,7 +8,7 @@ from shoppilot.chat import Session, Settings, describe_error
 
 st.set_page_config(page_title="ShopPilot · 摄影器材导购", page_icon="📷")
 st.title("ShopPilot")
-st.caption("摄影器材导购　 /　 Phase 2 · 20 款机身与 40 款镜头 · 模拟数据")
+st.caption("电商导购 Agent · 摄影器材 · 20 款机身与 40 款镜头 · 模拟数据")
 try:
     settings = Settings.load()
 except ValueError as exc:
