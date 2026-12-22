@@ -34,6 +34,7 @@ class LiveAgent:
         )
         self.agent = Agent(
             name="ShopPilot",
+            model=model,
             system_prompt=(
                 "你是中文摄影器材导购。商品和报价均为模拟数据，需明确标注。"
                 "单款用 get_product_detail，多款用 get_product_details，差值用 compare_products。"
