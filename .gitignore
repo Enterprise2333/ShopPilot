@@ -10,3 +10,6 @@ logs/
 models/
 knowledge_base/index/
 *.jsonl
+
+# Local project notes
+/docs/
