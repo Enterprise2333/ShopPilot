@@ -1,0 +1,59 @@
+"""Per-session retrieval policy shared by the demo and AgentScope."""
+import asyncio
+import re
+import unicodedata
+
+from .knowledge import KnowledgeBase
+
+BUDGET = re.compile(r"(?:我|只|把|将|的|预算|价格|上限|提高|增加|降低|调整|改|升|降|加|减|到|为|至|了|再|一点|[0-9.,元块万千￥¥=，。！？\s])+")
+NO_EVIDENCE = "没有找到足够的选购资料。请补充拍摄场景或你想了解的具体参数。"
+
+
+class Retrieval:
+    def __init__(self, mode, events, kb=None):
+        self.mode = mode
+        self.events = events
+        self.kb = kb if kb is not None else KnowledgeBase()
+        self.begin("")
+
+    def begin(self, question):
+        self.seen = set()
+        self.sources = {}
+        self.last_error = None
+        self.budget_only = bool("预算" in question and BUDGET.fullmatch(question))
+
+    async def search_knowledge(self, query: str) -> dict:
+        """按需查摄影选购指南。无证据时先追问，勿重复检索或据此推断商品事实。
+
+        Args:
+            query: 一个具体的知识问题，最多 300 字。
+        """
+        def fail(code):
+            self.events.append(("search_knowledge", "-", code))
+            self.last_error = code
+            return {"error": code, "passages": []}
+
+        if self.mode == "disabled":
+            return fail("DISABLED")
+        if self.mode == "agentic" and self.budget_only:
+            return fail("SKIP_BUDGET")
+        if not isinstance(query, str) or not query.strip() or len(query) > 300:
+            return fail("INVALID_QUERY")
+        key = re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", query).casefold())
+        if not key:
+            return fail("INVALID_QUERY")
+        if key in self.seen:
+            return fail("DUPLICATE_QUERY")
+        if len(self.seen) >= (1 if self.mode == "static" else 3):
+            return fail("SEARCH_LIMIT")
+        self.seen.add(key)
+        try:
+            hits = await asyncio.to_thread(self.kb.search, query.strip())
+        except (OSError, ImportError, ValueError, RuntimeError):
+            return fail("KB_UNAVAILABLE")
+        if not hits:
+            return fail("NO_EVIDENCE")
+        ids = [hit["chunk_id"] for hit in hits]
+        self.sources.update(zip(ids, hits))
+        self.events.append(("search_knowledge", ",".join(ids), "OK"))
+        return {"passages": hits, "backend": self.kb.backend}

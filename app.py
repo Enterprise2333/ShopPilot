@@ -26,7 +26,7 @@ with st.sidebar:
         st.warning(f"DeepSeek API · {settings.model} · 消息将发送到外部服务")
     if st.button("新建会话", use_container_width=True):
         st.session_state.pop("chat", None)
-    st.markdown("**试一试**\n\n1. 搜索 镜头 拍飞机 预算=8000 机身=C001 轻便\n2. 对比 L001 L002\n3. 兼容 C001 L007")
+    st.markdown("**试一试**\n\n1. 搜索 镜头 拍飞机 预算=8000 机身=C001 轻便\n2. 对比 L001 L002\n3. 兼容 C001 L007\n4. 什么是等效焦距？")
 
 try:
     if "chat" not in st.session_state or st.session_state.chat.settings != settings:
@@ -41,6 +41,11 @@ def render(turn):
     with st.chat_message("assistant"):
         st.text(turn.answer)
         st.caption(f"{turn.elapsed_ms} ms · 工具执行 {len(turn.tools)} 次")
+        if turn.sources:
+            with st.expander("查看选购依据"):
+                for hit in turn.sources:
+                    st.text(f"[{hit['chunk_id']}] {hit['title']} · {hit['source']} · {hit['version']}")
+                    st.text(hit["text"])
         if turn.tools:
             with st.expander("查看工具记录"):
                 for name, sku, status in turn.tools:

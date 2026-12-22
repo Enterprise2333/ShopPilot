@@ -7,6 +7,7 @@ from time import perf_counter
 
 from .catalog import TOOLS
 from .offline import Offline
+from .retrieval import Retrieval
 
 
 @dataclass(frozen=True)
@@ -16,8 +17,11 @@ class Settings:
     url: str = "https://api.deepseek.com"
     key: str = field(default="", repr=False)
     timeout: int = 60
+    rag: str = "agentic"
 
     def __post_init__(self):
+        if self.rag not in ("disabled", "static", "agentic"):
+            raise ValueError("SHOPPILOT_RAG 仅支持 disabled、static 或 agentic")
         if self.mode not in ("mock", "deepseek"):
             raise ValueError("SHOPPILOT_MODE 仅支持 mock 或 deepseek")
         if self.mode == "deepseek" and (not self.key or not self.key.strip()):
@@ -40,6 +44,7 @@ class Settings:
         except (ValueError, TypeError):
             raise ValueError("SHOPPILOT_TIMEOUT 应为整数。") from None
         return cls(mode=mode or env.get("SHOPPILOT_MODE", "mock"),
+                   rag=env.get("SHOPPILOT_RAG", "agentic"),
                    model=env.get("DEEPSEEK_MODEL", cls.model),
                    url=env.get("DEEPSEEK_BASE_URL", cls.url),
                    key=env.get("DEEPSEEK_API_KEY") or "", timeout=timeout)
@@ -51,6 +56,7 @@ class Turn:
     answer: str
     tools: tuple
     elapsed_ms: int
+    sources: tuple = ()
 
 
 class Session:
@@ -77,12 +83,19 @@ class Session:
     def reset(self):
         self.turns.clear()
         self.calls.clear()
+        self.retrieval = Retrieval(self.settings.rag, self.calls)
         tools = {tool.__name__: self._trace(tool) for tool in TOOLS}
         if self.settings.mode == "mock":
-            self.backend = Offline(tools)
+            self.backend = Offline(tools, self.retrieval)
         else:
             from .sdk import LiveAgent
-            self.backend = LiveAgent(self.settings, tools, http_client=self.http_client)
+            self.backend = LiveAgent(self.settings, tools, self.retrieval, http_client=self.http_client)
+
+    async def _reply(self, text):
+        self.retrieval.begin(text)
+        if self.settings.rag == "static":
+            await self.retrieval.search_knowledge(text[:300])
+        return await self.backend.reply(text)
 
     async def ask(self, text):
         text = text.strip()
@@ -94,8 +107,9 @@ class Session:
         self.calls.clear()
         start = perf_counter()
         try:
-            answer = await asyncio.wait_for(self.backend.reply(text), self.settings.timeout)
-            turn = Turn(text, answer, tuple(self.calls), round((perf_counter() - start) * 1000))
+            answer = await asyncio.wait_for(self._reply(text), self.settings.timeout)
+            turn = Turn(text, answer, tuple(self.calls), round((perf_counter() - start) * 1000),
+                        tuple(self.retrieval.sources.values()))
             self.turns.append(turn)
             return turn
         except (Exception, asyncio.CancelledError):

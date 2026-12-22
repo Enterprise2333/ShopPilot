@@ -2,6 +2,7 @@
 import re
 
 from .catalog import CONSTRAINT
+from .retrieval import NO_EVIDENCE
 
 FIELDS = {"预算": "max_price", "最低": "min_price", "目标": "target_price",
           "限重": "max_weight_g", "数量": "limit", "机身": "camera_id",
@@ -57,13 +58,30 @@ def display(p):
 
 
 class Offline:
-    def __init__(self, tools):
+    def __init__(self, tools, retrieval):
+        self.retrieval = retrieval
         self.tools = tools
         self.last = None
 
     async def reply(self, message):
         previous, self.last = self.last, None
         cmd, *args = message.split()
+        kb = self.retrieval
+        if kb.budget_only:
+            return "离线模式请重新输入完整的搜索条件，包含新预算。"
+        if cmd == "知识" or (cmd not in ("搜索", "详情", "兼容", "对比")
+                           and not re.search(r"[CLcl]\d", message)
+                           and re.search("焦距|画幅|光圈|景深|裁切|如何选|怎么选", message)):
+            if kb.mode == "disabled":
+                return "选购指南已关闭，仍可查询商品。"
+            if kb.mode == "agentic":
+                await kb.search_knowledge(" ".join(args) if cmd == "知识" else message)
+            if kb.last_error == "KB_UNAVAILABLE":
+                return "选购指南暂时不可用，仍可查询商品。"
+            if not kb.sources:
+                return NO_EVIDENCE
+            best = next(iter(kb.sources.values()))
+            return f"《{best['title']}》[{best['chunk_id']}]\n{best['text']}"
         if cmd == "搜索":
             try:
                 opts = filters(args)

@@ -13,6 +13,7 @@ class SDKTests(unittest.IsolatedAsyncioTestCase):
         import httpx
         requests = []
         steps = [
+            ("什么是等效焦距", "search_knowledge", {"query": "等效焦距"}, "focal-1"),
             ("查询 L001", "get_product_detail", {"product_id": "L001"}, "1135"),
             ("它多重？", None, {}, "1135"),
             ("拍飞机，A7M3 限 8000", "search_products",
@@ -50,6 +51,8 @@ class SDKTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(requests) - start, 2 if name else 1)
                 self.assertIn(expected, turn.answer)
                 if name:
+                    if name == "search_knowledge":
+                        self.assertEqual(turn.sources[0]["doc_id"], "focal")
                     self.assertEqual([t[0] for t in turn.tools], [name])
                     messages = requests[-1]["messages"]
                     self.assertEqual(messages[-1]["role"], "tool")
@@ -79,5 +82,8 @@ class BrowserTests(unittest.TestCase):
         self.assertIn("共 2 款", at.text[-1].value)
         at.chat_input[0].set_value("对比 L001 L002").run()
         self.assertIn("+590 克", at.text[-1].value)
+        at.chat_input[0].set_value("什么是等效焦距？").run()
+        self.assertFalse(at.exception)
+        self.assertTrue(any("guides/focal.md" in t.value for t in at.text))
         at.button[0].click().run()
         self.assertFalse(at.chat_message)

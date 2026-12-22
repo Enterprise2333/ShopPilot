@@ -26,6 +26,8 @@ async def run(args):
         try:
             turn = await session.ask(text)
             print(turn.answer)
+            for hit in turn.sources:
+                print(f"  [{hit['chunk_id']}] {hit['source']} · {hit['version']}")
             print(f"  {turn.elapsed_ms} ms · 工具 {turn.tools}")
         except Exception as exc:
             if prompts:
