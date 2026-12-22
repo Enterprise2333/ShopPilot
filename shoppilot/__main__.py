@@ -11,7 +11,7 @@ async def run(args):
         raise SystemExit(str(exc))
     except Exception as exc:
         raise SystemExit(describe_error(exc))
-    print(f"ShopPilot [{session.settings.mode}] · 模拟商品 L001 / L002 · /reset 清空 · /exit 退出")
+    print(f"ShopPilot [{session.settings.mode}] · 模拟目录 · 试试「搜索 镜头 拍飞机 预算=8000 机身=C001 轻便」 · /reset 清空 · /exit 退出")
     prompts = iter(args.ask) if args.ask else None
     while True:
         try:

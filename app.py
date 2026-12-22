@@ -8,7 +8,7 @@ from shoppilot.chat import Session, Settings, describe_error
 
 st.set_page_config(page_title="ShopPilot · 摄影器材导购", page_icon="📷")
 st.title("ShopPilot")
-st.caption("摄影器材导购　 /　 Phase 1 · 只读模拟商品")
+st.caption("摄影器材导购　 /　 Phase 2 · 20 款机身与 40 款镜头 · 模拟数据")
 try:
     settings = Settings.load()
 except ValueError as exc:
@@ -26,7 +26,7 @@ with st.sidebar:
         st.warning(f"DeepSeek API · {settings.model} · 消息将发送到外部服务")
     if st.button("新建会话", use_container_width=True):
         st.session_state.pop("chat", None)
-    st.markdown("**试一试**\n\n1. 查询 L001 的价格\n2. 它有多重？\n3. 换成 L002")
+    st.markdown("**试一试**\n\n1. 搜索 镜头 拍飞机 预算=8000 机身=C001 轻便\n2. 对比 L001 L002\n3. 兼容 C001 L007")
 
 try:
     if "chat" not in st.session_state or st.session_state.chat.settings != settings:
@@ -48,7 +48,7 @@ def render(turn):
 
 
 if not chat.turns:
-    st.write("输入 L001 或 L002，查询镜头的模拟价格和重量。")
+    st.write("试试侧栏示例，或输入 L001 查看镜头详情。")
 for turn in chat.turns:
     st.chat_message("user").text(turn.question)
     render(turn)

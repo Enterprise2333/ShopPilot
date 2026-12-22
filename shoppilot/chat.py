@@ -1,12 +1,12 @@
 import asyncio
 import os
-import re
 from dataclasses import dataclass, field
 from functools import wraps
 from pathlib import Path
 from time import perf_counter
 
-from .catalog import get_product_detail
+from .catalog import TOOLS
+from .offline import Offline
 
 
 @dataclass(frozen=True)
@@ -45,32 +45,6 @@ class Settings:
                    key=env.get("DEEPSEEK_API_KEY") or "", timeout=timeout)
 
 
-class Offline:
-    """Small deterministic fixture for offline UI checks, never an LLM score."""
-    def __init__(self, lookup):
-        self.lookup = lookup
-        self.last = None
-
-    async def reply(self, message):
-        codes = re.findall(r"[Ll][0-9]+", message)
-        if len(codes) > 1:
-            self.last = None
-            return "请一次选择一个商品编号。"
-        if codes:
-            self.last = None
-            code = codes[0].upper()
-        elif self.last and any(x in message for x in ("它", "重量", "价格", "多重", "多少钱")):
-            code = self.last
-        else:
-            return "请输入模拟商品编号 L001 或 L002，再试着问“它有多重？”"
-        item = self.lookup(code)
-        if "error" in item:
-            return "未找到这个模拟商品，请核对编号。"
-        self.last = code
-        return (f"{code} · {item['name']}（模拟）｜"
-                f"{item['price_cny']} 元 · {item['weight_g']} 克")
-
-
 @dataclass(frozen=True)
 class Turn:
     question: str
@@ -88,22 +62,27 @@ class Session:
         self.busy = False
         self.reset()
 
+    def _trace(self, tool):
+        @wraps(tool)
+        def traced(*args, **kwargs):
+            result = tool(*args, **kwargs)
+            ids = [p["product_id"] for p in result.get("items", [])]
+            ids.extend(result[k] for k in ("product_id", "camera_id", "lens_id") if k in result)
+            status = result.get("error") or result.get("status") or (
+                "EMPTY" if result.get("total") == 0 else "OK")
+            self.calls.append((tool.__name__, ",".join(ids) or "-", status))
+            return result
+        return traced
+
     def reset(self):
         self.turns.clear()
         self.calls.clear()
-
-        @wraps(get_product_detail)
-        def lookup(product_id: str) -> dict:
-            result = get_product_detail(product_id)
-            self.calls.append(("get_product_detail", result.get("product_id", "-"),
-                               result.get("error", "OK")))
-            return result
-
+        tools = {tool.__name__: self._trace(tool) for tool in TOOLS}
         if self.settings.mode == "mock":
-            self.backend = Offline(lookup)
+            self.backend = Offline(tools)
         else:
             from .sdk import LiveAgent
-            self.backend = LiveAgent(self.settings, lookup, http_client=self.http_client)
+            self.backend = LiveAgent(self.settings, tools, http_client=self.http_client)
 
     async def ask(self, text):
         text = text.strip()
