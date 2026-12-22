@@ -72,4 +72,4 @@ class LiveAgent:
         text = result.get_text_content()
         if not text or not text.strip():
             raise RuntimeError("Empty model response")
-        return text.strip()
+        return self.retrieval.check_answer(text.strip())

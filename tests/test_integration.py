@@ -9,6 +9,32 @@ from shoppilot.chat import Session, Settings
 
 @unittest.skipUnless(importlib.util.find_spec("agentscope"), "install agentscope")
 class SDKTests(unittest.IsolatedAsyncioTestCase):
+    async def test_static_and_disabled_schemas(self):
+        import httpx
+        requests = []
+
+        def handle(req):
+            data = json.loads(req.content)
+            requests.append(data)
+            return httpx.Response(200, json={
+                "id": "test", "object": "chat.completion", "created": 1,
+                "model": data["model"], "choices": [{"index": 0, "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": "参考 [fake-1]",
+                                "reasoning_content": "test"}}],
+                "usage": {"prompt_tokens": 30, "completion_tokens": 8, "total_tokens": 38},
+            })
+
+        for mode in ("static", "disabled"):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+                cfg = Settings(mode="deepseek", key="test", rag=mode)
+                turn = await Session(cfg, http_client=client).ask("等效焦距是什么")
+                self.assertNotIn("fake-1", turn.answer)
+                self.assertEqual(bool(turn.sources), mode == "static")
+                self.assertEqual("focal-1" in str(requests[-1]["messages"]), mode == "static")
+                names = {t["function"]["name"] for t in requests[-1]["tools"]}
+                self.assertNotIn("search_knowledge", names)
+                self.assertIn("search_products", names)
+
     async def test_tool_roundtrip(self):
         import httpx
         requests = []

@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -13,7 +14,7 @@ from .ranking import tokens
 
 ROOT = Path(__file__).resolve().parents[1] / "knowledge_base"
 LOCK = threading.Lock()
-COMMON = {"怎么", "什么", "如何", "选择", "适合", "镜头", "机身", "相机", "推荐", "需要", "可以", "哪些", "么选", "么是", "么用", "怎样", "一种", "的是"}
+COMMON = {"怎么", "什么", "如何", "选择", "适合", "镜头", "机身", "相机", "推荐", "需要", "可以", "哪些", "么选", "么是", "么用", "选镜", "怎样", "一种", "的是"}
 
 
 def digest(text):
@@ -55,6 +56,16 @@ def chunks(folder):
                    "hash": digest(heading + "\n" + body)}
 
 
+def valid_vector(vector, backend):
+    if not isinstance(vector, list):
+        return False
+    if backend == "lexical":
+        return all(isinstance(word, str) for word in vector)
+    return (len(vector) == 512
+            and all(type(v) in (float, int) and -1 <= v <= 1 for v in vector)
+            and math.isclose(sum(v * v for v in vector), 1, abs_tol=1e-4))
+
+
 def keywords(text):
     return set(tokens(text)) - COMMON
 
@@ -68,7 +79,7 @@ class KnowledgeBase:
             backend = "bge" if embedding.installed() else "lexical"
         self.backend = backend
         self.cache = root / "index" / f"{backend}.json"
-        self.model = embedding.REVISION if backend == "bge" else "lexical-v1"
+        self.model = embedding.REVISION if backend == "bge" else "lexical-v2"
 
     def sync(self):
         # Source files are authoritative. Reuse vectors only, never stale text.
@@ -78,13 +89,16 @@ class KnowledgeBase:
                 data = json.loads(self.cache.read_text(encoding="utf-8"))
             except (FileNotFoundError, ValueError):
                 data = {}
-            old = data.get("vectors", {}) if isinstance(data, dict) and data.get("model") == self.model else {}
+            old = {}
+            if isinstance(data, dict) and data.get("model") == self.model:
+                if isinstance(data.get("vectors"), dict):
+                    old = data["vectors"]
             vectors = {}
             for doc in docs:
                 key = doc["hash"]
                 if key in vectors:
                     continue
-                if key in old:
+                if valid_vector(old.get(key), self.backend):
                     vectors[key] = old[key]
                 else:
                     text = doc["title"] + "\n" + doc["text"]
@@ -110,7 +124,7 @@ class KnowledgeBase:
             vector = vectors[doc["hash"]]
             if q is None:
                 overlap = terms.intersection(vector)
-                if not overlap:
+                if not overlap or len(overlap) / len(terms) < .18:
                     continue
                 title_hits = terms.intersection(keywords(doc["title"]))
                 score = (.7 * len(overlap) + .3 * len(title_hits)) / len(terms)
@@ -121,6 +135,8 @@ class KnowledgeBase:
                     continue
             hits.append(dict(doc, score=round(score, 4)))
         hits.sort(key=lambda d: (-d["score"], d["chunk_id"]))
+        if not hits:
+            return []
         return [h for h in hits[:4] if h["score"] >= hits[0]["score"] - .12]
 
 

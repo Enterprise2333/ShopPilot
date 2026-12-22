@@ -22,6 +22,16 @@ class Retrieval:
         self.last_error = None
         self.budget_only = bool("预算" in question and BUDGET.fullmatch(question))
 
+    def check_answer(self, answer):
+        # Model text is not a source of truth for provenance.
+        cited = set(re.findall(r"\[([a-zA-Z0-9_-]+-[0-9]+)\]", answer))
+        if not cited.issubset(self.sources):
+            return "这次回答的引用无法核实。请重新提问，或查阅本轮检索到的指南。"
+        if self.mode == "agentic" and self.seen and not self.sources:
+            if not any(name != "search_knowledge" for name, _, _ in self.events):
+                return NO_EVIDENCE
+        return answer
+
     async def search_knowledge(self, query: str) -> dict:
         """按需查摄影选购指南。无证据时先追问，勿重复检索或据此推断商品事实。
 
