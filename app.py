@@ -21,12 +21,12 @@ except ImportError as exc:
 with st.sidebar:
     st.subheader("会话")
     if settings.mode == "mock":
-        st.info("离线演示 · 规则模拟，不调用模型")
+        st.info("离线演示 · 不调用外部 API")
     else:
         st.warning(f"DeepSeek API · {settings.model} · 消息将发送到外部服务")
     if st.button("新建会话", use_container_width=True):
         st.session_state.pop("chat", None)
-    st.markdown("**试一试**\n\n1. 搜索 镜头 拍飞机 预算=8000 机身=C001 轻便\n2. 对比 L001 L002\n3. 兼容 C001 L007\n4. 什么是等效焦距？")
+    st.markdown("**试一试**\n\n1. 搜索 镜头 拍飞机 预算=8000 机身=C001 轻便\n2. 第二款太重，预算提高到 12000\n3. 比较第一款和第三款\n4. 什么是等效焦距？")
 
 try:
     if "chat" not in st.session_state or st.session_state.chat.settings != settings:

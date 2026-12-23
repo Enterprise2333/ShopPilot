@@ -1,12 +1,15 @@
 import asyncio
 import os
+import json
 from dataclasses import dataclass, field
 from functools import wraps
 from pathlib import Path
 from time import perf_counter
 
 from .catalog import TOOLS
-from .offline import Offline
+from .offline import Offline, render_result
+from .guard import ProductGuard, TARGET
+from .shopping import Clarify, Decision, ShoppingState, decide, search_args
 from .retrieval import Retrieval
 
 
@@ -57,6 +60,8 @@ class Turn:
     tools: tuple
     elapsed_ms: int
     sources: tuple = ()
+    intents: tuple = ()
+    state: ShoppingState = ShoppingState()
 
 
 class Session:
@@ -71,7 +76,7 @@ class Session:
     def _trace(self, tool):
         @wraps(tool)
         def traced(*args, **kwargs):
-            result = tool(*args, **kwargs)
+            result = self.guard.execute(tool, args, kwargs)
             ids = [p["product_id"] for p in result.get("items", [])]
             ids.extend(result[k] for k in ("product_id", "camera_id", "lens_id") if k in result)
             status = result.get("error") or result.get("status") or (
@@ -84,18 +89,56 @@ class Session:
         self.turns.clear()
         self.calls.clear()
         self.retrieval = Retrieval(self.settings.rag, self.calls)
-        tools = {tool.__name__: self._trace(tool) for tool in TOOLS}
+        self.state = ShoppingState()
+        self.guard = ProductGuard()
+        self.tools = {tool.__name__: self._trace(tool) for tool in TOOLS}
         if self.settings.mode == "mock":
-            self.backend = Offline(tools, self.retrieval)
+            self.backend = Offline(self.tools, self.retrieval, self.guard)
         else:
             from .sdk import LiveAgent
-            self.backend = LiveAgent(self.settings, tools, self.retrieval, http_client=self.http_client)
+            self.backend = LiveAgent(self.settings, dict(self.tools), self.retrieval,
+                                     http_client=self.http_client)
 
     async def _reply(self, text):
         self.retrieval.begin(text)
+        try:
+            plan = decide(text, self.state)
+        except Clarify as exc:
+            plan = Decision(self.state, message=str(exc))
+        self.guard.begin(plan)
         if self.settings.rag == "static":
             await self.retrieval.search_knowledge(text[:300])
-        return await self.backend.reply(text)
+        if plan.message:
+            if isinstance(self.backend, Offline):
+                self.backend.last = None
+            return plan.message
+        if self.settings.mode == "mock":
+            scene = plan.state.filters.get("query")
+            if (plan.action == "search" and "recommend" in plan.intents
+                    and scene and self.settings.rag == "agentic"
+                    and (not self.state.results or scene != self.state.filters.get("query"))):
+                await self.retrieval.search_knowledge(scene + "摄影选购镜头")
+            return await self.backend.reply(text)
+        context = {"filters": plan.state.filters, "ids": plan.ids,
+                   "required_tool": TARGET.get(plan.action), "version": plan.state.version}
+        answer = await self.backend.reply(text + "\n已确认的选购条件 " +
+                                          json.dumps(context, ensure_ascii=False))
+        # Model output cannot override the displayed order, prices, or fit.
+        if self.guard.result is None and plan.action in TARGET:
+            tool = self.tools[TARGET[plan.action]]
+            if plan.action == "search":
+                tool(**search_args(plan.state))
+            elif plan.action == "detail":
+                tool(plan.ids[0])
+            elif plan.action == "compatibility":
+                if len(plan.ids) != 2:
+                    return "请提供机身和镜头编号。"
+                tool(*plan.ids)
+            else:
+                tool(list(plan.ids))
+        if self.guard.result is not None:
+            return render_result(self.guard.result)
+        return answer
 
     async def ask(self, text):
         text = text.strip()
@@ -108,8 +151,9 @@ class Session:
         start = perf_counter()
         try:
             answer = await asyncio.wait_for(self._reply(text), self.settings.timeout)
+            self.state = self.guard.finish(self.state)
             turn = Turn(text, answer, tuple(self.calls), round((perf_counter() - start) * 1000),
-                        tuple(self.retrieval.sources.values()))
+                        tuple(self.retrieval.sources.values()), self.guard.plan.intents, self.state)
             self.turns.append(turn)
             return turn
         except (Exception, asyncio.CancelledError):
