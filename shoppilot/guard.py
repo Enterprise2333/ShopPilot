@@ -7,7 +7,7 @@ from threading import Lock
 from .catalog import TOOLS
 from .shopping import Decision, ShoppingState, search_args
 
-ALLOWED = {tool.__name__ for tool in TOOLS}
+ALLOWED = frozenset(TOOLS)
 TARGET = {"detail": "get_product_detail", "search": "search_products", "compare": "compare_products",
           "compatibility": "check_compatibility", "details": "get_product_details"}
 
@@ -24,10 +24,23 @@ class ProductGuard:
         self.result = None
         self.name = ""
 
+    def run_planned(self, tools):
+        """Use the exact same approved arguments offline or after an omitted call."""
+        tool = tools[TARGET[self.plan.action]]
+        if self.plan.action == "search":
+            return tool(**search_args(self.plan.state))
+        if self.plan.action == "detail":
+            return tool(self.plan.ids[0])
+        if self.plan.action == "compatibility":
+            if len(self.plan.ids) != 2:
+                return {"error": "NEED_PAIR"}
+            return tool(*self.plan.ids)
+        return tool(list(self.plan.ids))
+
     def execute(self, tool, args, kwargs):
         with self.lock:
             name = tool.__name__
-            if name not in ALLOWED or self.stopped or len(self.seen) >= 5:
+            if tool not in ALLOWED or self.stopped or len(self.seen) >= 5:
                 return {"error": "STOP"}
             try:
                 bound = inspect.signature(tool).bind(*args, **kwargs)
@@ -39,6 +52,10 @@ class ProductGuard:
             if required and required != name:
                 return {"error": "WRONG_TOOL", "required": required}
             if name == "search_products":
+                current = self.plan.state.filters
+                if not required and current.get("category") == "lens" and not current.get("camera_id"):
+                    self.stopped = True
+                    return {"error": "NEED_CAMERA"}
                 # A planned search has already been authorized by the user.
                 if required:
                     params = search_args(self.plan.state)

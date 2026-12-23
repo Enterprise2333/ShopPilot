@@ -90,7 +90,7 @@ def update_shopping_state(state, *, version, changes, remove=(), inferred=(), fr
 def search_args(state):
     args = state.filters
     args.pop("unlimited", None)
-    if args.pop("original", False):
+    if args.pop("original", False) and "camera_id" in args:
         args["brand"] = get_product_detail(args["camera_id"])["brand"]
     return args
 
@@ -108,6 +108,8 @@ WEIGHT = re.compile(r"(?<![A-Za-z0-9.])([0-9]+(?:\.[0-9]+)?)(千克|公斤|kg|�
 def resolve(text, state):
     ids = []
     for match in ORDINAL.finditer(text):
+        if text[match.end():match.end()+1] in tuple("一二三四五六七八九十百"):
+            raise Clarify("请用阿拉伯数字明确商品序号。")
         number = match[1]
         nth = int(number) if number.isascii() else "一二三四五六七八九十".index(number) + 1
         if not 1 <= nth <= len(state.results):
@@ -216,7 +218,7 @@ def decide(text, state):
             raise Clarify(f"请用空格分隔条件，每项只写一次。例如「{EXAMPLE}」。") from None
         new = update_shopping_state(state, version=state.version, changes=opts, fresh=True)
         return Decision(new, ("search",), "search")
-    compact = re.sub(r"\s+", "", text)
+    compact = re.sub(r"\s+", "", text).replace("不要超过", "不超过")
     if re.search("下单|付款|支付|购买链接|代购|查订单|退货退款", compact):
         return Decision(state, ("out_of_scope",), message="这里只提供选购建议和模拟商品查询，无法办理交易。")
     if cmd == "知识" or (cmd not in ("详情", "兼容", "对比") and not CODE.search(text)
@@ -225,6 +227,9 @@ def decide(text, state):
         return Decision(state, ("consult",), "consult")
     refs = resolve(compact, state)
     codes = tuple(c.upper() for c in CODE.findall(text))
+    ordered = tuple(code for _, code in sorted(
+        [(m.start(), code) for m, code in zip(ORDINAL.finditer(text), refs)]
+        + [(m.start(), code) for m, code in zip(CODE.finditer(text), codes)]))
     if cmd == "兼容" or re.search("兼容|能装|适配|能用吗", compact):
         ids = codes + refs
         if len(ids) == 1 and ids[0].startswith("L") and state.filters.get("camera_id"):
@@ -233,15 +238,17 @@ def decide(text, state):
             ids = ids[::-1]
         return Decision(state, ("compatibility",), "compatibility", ids)
     if re.search("对比|比较|区别", compact):
-        ids = refs + codes
+        ids = ordered
         if not ids and state.results:
             ids = state.results
         if len(ids) < 2:
             raise Clarify("请指定要比较的两款或更多商品。")
         return Decision(state, ("compare",), "compare", ids)
     if cmd == "详情":
-        return Decision(state, ("detail",), "details", refs or tuple(words))
+        return Decision(state, ("detail",), "details", ordered if refs else tuple(words))
+    pending_camera = state.filters.get("category") == "lens" and not state.filters.get("camera_id")
     if len(codes) == 1 and not refs and (codes[0].startswith("L")
+            or (compact.upper() == codes[0] and not pending_camera)
             or re.search("查|价格|多少钱|多重|详情", compact) and "预算" not in compact):
         return Decision(state, ("detail",), "detail", codes)
     if any(code.startswith("L") for code in codes) and not refs:
@@ -249,18 +256,25 @@ def decide(text, state):
     if refs and not re.search("太重|太贵|预算|不要|轻点|换成", compact):
         return Decision(state, ("detail",), "details", refs)
 
-    shopping = bool(re.search(r"想买|推荐|找一|选一|预算|以内|以上|以下|左右|元|全新|二手|原厂|轻便|轻一|轻点|太重|太贵|限重|公斤|千克|克|kg|换成机身|换成镜头|换机身|换个机身|不超过|不低于|最低|最多|至少|不限|[0-9]+[gG]$", compact))
+    changing_camera = bool(codes and re.search("换成|换为|改成|机身改|机身换", compact))
+    shopping = changing_camera or re.search(
+        r"想买|推荐|找一|选一|预算|以内|以上|以下|左右|元|全新|二手|原厂|轻便|轻一|轻点|太重|太贵|"
+        r"限重|公斤|千克|克|kg|换成机身|换成镜头|换机身|换个机身|不超过|低于|高于|最低|最多|至少|"
+        r"不限|品牌|只要|只看|[0-9]+[gG]$", compact)
+    if not changing_camera and re.search("机身换成|换机身为|机身改成", compact) and "A7M3" not in compact.upper():
+        raise Clarify("请提供新机身的商品编号，例如 C005。")
     if not shopping and not (state.filters and (compact.isdigit() or "A7M3" in compact.upper()
                                               or (codes and not state.results))):
         return Decision(state, ("detail",) if codes or "它" in compact else ())
     category = state.filters.get("category")
-    if "镜头" in compact or "A7M3" in compact.upper() or ("拍飞机" in compact and "机身" not in compact):
+    if (changing_camera or "镜头" in compact or "A7M3" in compact.upper()
+            or ("拍飞机" in compact and "机身" not in compact)):
         category = "lens"
     elif "机身" in compact or "相机" in compact:
         category = "camera"
     if not category:
         return Decision(state, ("update",), message="请先说明要选机身还是镜头。")
-    raw = CODE.sub("", ORDINAL.sub("", compact))
+    raw = re.sub(r"\s+", "", CODE.sub("", ORDINAL.sub("", text))).replace("不要超过", "不超过")
     raw = re.sub("A7M3", "", raw, flags=re.I)
     previous = state.filters if category == state.filters.get("category") else {}
     delta, remove = numeric_changes(raw, previous.get("max_price"))
@@ -281,17 +295,19 @@ def decide(text, state):
                 raise Clarify("请明确需要哪个副厂品牌。")
             else:
                 delta["original"] = True
-    if re.search("不要求轻便|不用轻便|不在乎重量", compact):
+    if re.search("不要求轻便|不需要轻便|不用轻便|不在乎重量", compact):
         delta["prefer_light"] = False
     if re.search("不限品牌|品牌不限|取消品牌", compact):
         remove.update(("brand", "original"))
     for brand, names in (("Sony", "索尼|Sony"), ("Canon", "佳能|Canon"),
                          ("Nikon", "尼康|Nikon"), ("Fuji", "富士|Fuji"),
                          ("Lumix", "松下|Lumix"), ("Optix", "Optix")):
-        if re.search(rf"(?:只要|品牌|只看|限定)(?:{names})", compact, re.I):
+        if re.search(rf"(?:只要|品牌|只看|限定)(?:{names})(?!A7M3)", compact, re.I):
             if "brand" in delta:
                 raise Clarify("请确认一个品牌。")
             delta["brand"] = brand
+    if re.search("品牌(?:是|为|=)?[a-zA-Z]+", compact) and "brand" not in delta:
+        raise Clarify("请确认目录中的品牌名称。")
     scenes = sorted(set(tokens(compact)) & (SCENES | {"长焦", "微距", "广角", "定焦", "变焦"}))
     if scenes:
         delta["query"] = " ".join(scenes)
@@ -309,7 +325,7 @@ def decide(text, state):
         remove.add("prefer_light")
     elif "prefer_light" not in delta and re.search("轻便|轻一点|轻点|轻一些", compact):
         delta["prefer_light"] = True
-    elif "太重" in compact:
+    elif "prefer_light" not in delta and "太重" in compact:
         delta["prefer_light"] = True
         inferred.add("prefer_light")
     if "太贵" in compact and "max_price" not in delta:

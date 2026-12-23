@@ -87,6 +87,27 @@ class Journey(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(turn.tools)
                 self.assertEqual(turn.state, before.state)
 
+    async def test_mixed_reference_order_and_camera_change(self):
+        await self.chat.ask(QUERY)
+        mixed = await self.chat.ask("比较 L002 和第一款")
+        self.assertEqual(mixed.tools[0][1], "L002,L001")
+        self.assertIn("-1000 元", mixed.answer)
+        changed = await self.chat.ask("机身换成 C005")
+        self.assertEqual(changed.state.filters["camera_id"], "C005")
+        self.assertEqual(changed.state.filters["max_price"], 8000)
+        self.assertEqual(changed.state.results, ("L009", "L010"))
+        self.assertEqual((await self.chat.ask("第二款兼容吗")).tools[0][1], "C005,L010")
+
+    async def test_explicit_negation_takes_precedence(self):
+        await self.chat.ask(QUERY)
+        a = await self.chat.ask("不需要轻便")
+        self.assertFalse(a.state.filters["prefer_light"])
+        b = await self.chat.ask("第二款太重")
+        self.assertFalse(b.state.filters["prefer_light"])
+        self.assertEqual(b.state.origins["prefer_light"], "explicit")
+        c = await self.chat.ask("不要超过6500元")
+        self.assertEqual(c.state.results, ("L001",))
+
     async def test_switch_and_no_stale_references(self):
         await self.chat.ask(QUERY)
         turn = await self.chat.ask("换成机身，旅行用，预算5000元")
@@ -154,3 +175,9 @@ class ModelGuard(unittest.IsolatedAsyncioTestCase):
             again = await chat.ask("预算改到2000元")
             self.assertFalse(again.state.results)
             self.assertIn("没有符合", again.answer)
+            no_tool = await chat.ask("还有什么选择呢")
+            self.assertNotIn("L009", no_tool.answer)
+            self.assertFalse(no_tool.tools)
+            detail = await chat.ask("查询 L001")
+            self.assertIn("6499 元", detail.answer)
+            self.assertEqual(detail.tools[0][1], "L001")

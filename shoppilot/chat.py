@@ -1,6 +1,7 @@
 import asyncio
-import os
 import json
+import os
+import re
 from dataclasses import dataclass, field
 from functools import wraps
 from pathlib import Path
@@ -9,7 +10,7 @@ from time import perf_counter
 from .catalog import TOOLS
 from .offline import Offline, render_result
 from .guard import ProductGuard, TARGET
-from .shopping import Clarify, Decision, ShoppingState, decide, search_args
+from .shopping import Clarify, Decision, ShoppingState, decide
 from .retrieval import Retrieval
 
 
@@ -90,6 +91,7 @@ class Session:
         self.calls.clear()
         self.retrieval = Retrieval(self.settings.rag, self.calls)
         self.state = ShoppingState()
+        self.focus = None
         self.guard = ProductGuard()
         self.tools = {tool.__name__: self._trace(tool) for tool in TOOLS}
         if self.settings.mode == "mock":
@@ -109,6 +111,7 @@ class Session:
         if self.settings.rag == "static":
             await self.retrieval.search_knowledge(text[:300])
         if plan.message:
+            self.focus = None
             if isinstance(self.backend, Offline):
                 self.backend.last = None
             return plan.message
@@ -124,20 +127,18 @@ class Session:
         answer = await self.backend.reply(text + "\n已确认的选购条件 " +
                                           json.dumps(context, ensure_ascii=False))
         # Model output cannot override the displayed order, prices, or fit.
-        if self.guard.result is None and plan.action in TARGET:
-            tool = self.tools[TARGET[plan.action]]
-            if plan.action == "search":
-                tool(**search_args(plan.state))
-            elif plan.action == "detail":
-                tool(plan.ids[0])
-            elif plan.action == "compatibility":
-                if len(plan.ids) != 2:
-                    return "请提供机身和镜头编号。"
-                tool(*plan.ids)
-            else:
-                tool(list(plan.ids))
-        if self.guard.result is not None:
-            return render_result(self.guard.result)
+        result = self.guard.result
+        if result is None and plan.action in TARGET:
+            result = self.guard.run_planned(self.tools)
+        if result is not None:
+            items = result.get("items", [result])
+            self.focus = items[0] if len(items) == 1 and "product_id" in items[0] else None
+            return render_result(result, plan)
+        if self.focus and re.search("它|价格|重量|多重|多少钱", text):
+            return render_result(self.focus, plan)
+        self.focus = None
+        if re.search(r"[CLcl][0-9]{3}|[0-9]\s*(?:元|块)|[¥￥]|可直装|不兼容", answer):
+            return "没有可核实的商品查询结果，请提供具体商品编号。"
         return answer
 
     async def ask(self, text):
