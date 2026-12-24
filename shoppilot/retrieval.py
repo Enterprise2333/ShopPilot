@@ -4,6 +4,7 @@ import re
 import unicodedata
 
 from .knowledge import KnowledgeBase
+from .metrics import measure
 
 BUDGET = re.compile(r"(?:我|只|把|将|的|预算|价格|上限|提高|增加|降低|调整|改|升|降|加|减|到|为|至|了|再|一点|[0-9.,元块万千￥¥=，。！？\s])+")
 NO_EVIDENCE = "没有找到足够的选购资料。请补充拍摄场景或你想了解的具体参数。"
@@ -58,7 +59,8 @@ class Retrieval:
             return fail("SEARCH_LIMIT")
         self.seen.add(key)
         try:
-            hits = await asyncio.to_thread(self.kb.search, query.strip())
+            with measure("retrieval"):
+                hits = await asyncio.to_thread(self.kb.search, query.strip())
         except (OSError, ImportError, ValueError, RuntimeError):
             return fail("KB_UNAVAILABLE")
         if not hits:

@@ -76,6 +76,17 @@ class SDKTests(unittest.IsolatedAsyncioTestCase):
                 turn = await chat.ask(question)
                 self.assertEqual(len(requests) - start, 2 if name else 1)
                 self.assertIn(expected, turn.answer)
+                count = 2 if name else 1
+                m = turn.metrics
+                self.assertEqual(m.model_calls, count)
+                self.assertGreater(m.model_ms, 0)
+                self.assertEqual((m.input_tokens, m.output_tokens), (30 * count, 8 * count))
+                self.assertEqual(len(m.response_refs), count)
+                self.assertNotIn("test", m.response_refs)
+                if name == "search_products":
+                    self.assertGreater(m.catalog_ms, 0)
+                if name == "search_knowledge":
+                    self.assertGreater(m.retrieval_ms, 0)
                 if name:
                     if name == "search_knowledge":
                         self.assertEqual(turn.sources[0]["doc_id"], "focal")
@@ -116,5 +127,28 @@ class BrowserTests(unittest.TestCase):
         at.chat_input[0].set_value("什么是等效焦距？").run()
         self.assertFalse(at.exception)
         self.assertTrue(any("guides/focal.md" in t.value for t in at.text))
-        at.button[0].click().run()
+        at.button(key="new").click().run()
         self.assertFalse(at.chat_message)
+
+    @patch.dict("os.environ", SHOPPILOT_MODE="mock")
+    def test_replay_feedback_and_reset(self):
+        from streamlit.testing.v1 import AppTest
+        at = AppTest.from_file("app.py", default_timeout=15).run()
+        at.button(key="replay").click().run()
+        self.assertFalse(at.exception)
+        chat = at.session_state.chat
+        requests = [t.metrics.request_id for t in chat.turns]
+        self.assertEqual(len(requests), 5)
+        self.assertEqual(len(at.chat_message), 10)
+        self.assertEqual(chat.turns[-1].metrics.outcome, "empty")
+        self.assertTrue(any("sp-scroll" in h.proto.body and "<table>" in h.proto.body
+                            for h in at.get("html")))
+        with patch("shoppilot.guard.ProductGuard.execute", side_effect=AssertionError("reissued")):
+            at.button(key=f"vote_{requests[1]}_1").click().run()
+            at.run()
+            self.assertFalse(at.exception)
+            self.assertEqual(chat.feedback[requests[1]], 1)
+            self.assertEqual([t.metrics.request_id for t in chat.turns], requests)
+            at.button(key="new").click().run()
+            self.assertFalse(at.chat_message)
+            self.assertFalse(at.session_state.chat.feedback)

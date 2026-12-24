@@ -9,6 +9,7 @@ from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import FunctionTool, Toolkit
 
 from .catalog import TOOLS
+from .metrics import measure
 
 READ_ONLY = frozenset(tool.__name__ for tool in TOOLS) | {"search_knowledge"}
 
@@ -19,6 +20,17 @@ class CatalogTool(FunctionTool):
         if self.name in READ_ONLY and self.is_read_only:
             return PermissionDecision(PermissionBehavior.ALLOW, "Read demo product")
         return PermissionDecision(PermissionBehavior.DENY, "Unknown tool")
+
+
+class MeteredDeepSeek(DeepSeekChatModel):
+    """Measure each non-streaming SDK request, excluding ReAct tool execution."""
+
+    async def _call_api(self, *args, **kwargs):
+        with measure("model") as recorder:
+            response = await super()._call_api(*args, **kwargs)
+            if recorder is not None:
+                recorder.response(response)
+            return response
 
 
 class LiveAgent:
@@ -35,7 +47,7 @@ class LiveAgent:
         options = {"max_retries": 0, "timeout": settings.timeout}
         if http_client is not None:
             options["http_client"] = http_client
-        model = DeepSeekChatModel(
+        model = MeteredDeepSeek(
             credential=DeepSeekCredential(api_key=settings.key, base_url=settings.url),
             model=settings.model,
             parameters=DeepSeekChatModel.Parameters(thinking_enable=True),

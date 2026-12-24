@@ -5,9 +5,11 @@ import re
 from dataclasses import dataclass, field
 from functools import wraps
 from pathlib import Path
-from time import perf_counter
+from uuid import uuid4
+from copy import deepcopy
 
 from .catalog import TOOLS
+from .metrics import Metrics, Recorder, failure_kind, measure, write_event
 from .offline import Offline, render_result
 from .guard import ProductGuard, TARGET
 from .shopping import Clarify, Decision, ShoppingState, decide
@@ -22,6 +24,7 @@ class Settings:
     key: str = field(default="", repr=False)
     timeout: int = 60
     rag: str = "agentic"
+    log_events: bool = False
 
     def __post_init__(self):
         if self.rag not in ("disabled", "static", "agentic"):
@@ -48,6 +51,7 @@ class Settings:
         except (ValueError, TypeError):
             raise ValueError("SHOPPILOT_TIMEOUT 应为整数。") from None
         return cls(mode=mode or env.get("SHOPPILOT_MODE", "mock"),
+                   log_events=env.get("SHOPPILOT_LOG_EVENTS") == "1",
                    rag=env.get("SHOPPILOT_RAG", "agentic"),
                    model=env.get("DEEPSEEK_MODEL", cls.model),
                    url=env.get("DEEPSEEK_BASE_URL", cls.url),
@@ -63,6 +67,8 @@ class Turn:
     sources: tuple = ()
     intents: tuple = ()
     state: ShoppingState = ShoppingState()
+    products: tuple = ()
+    metrics: Metrics | None = None
 
 
 class Session:
@@ -77,7 +83,8 @@ class Session:
     def _trace(self, tool):
         @wraps(tool)
         def traced(*args, **kwargs):
-            result = self.guard.execute(tool, args, kwargs)
+            with measure("catalog"):
+                result = self.guard.execute(tool, args, kwargs)
             ids = [p["product_id"] for p in result.get("items", [])]
             ids.extend(result[k] for k in ("product_id", "camera_id", "lens_id") if k in result)
             status = result.get("error") or result.get("status") or (
@@ -86,7 +93,23 @@ class Session:
             return result
         return traced
 
+    def rate(self, request_id, vote):
+        if not any(turn.metrics.request_id == request_id for turn in self.turns):
+            raise ValueError("反馈不属于当前会话。")
+        if vote is not None and (type(vote) is not int or vote not in (0, 1)):
+            raise ValueError("反馈应为赞或踩。")
+        if self.feedback.get(request_id) == vote:
+            return
+        self.feedback[request_id] = vote
+        if self.settings.log_events:
+            self.log_failed |= not write_event({"event": "feedback", "session": self.session_id,
+                                                "request_id": request_id, "vote": vote})
+
     def reset(self):
+        self.session_id = uuid4().hex
+        self.feedback = {}
+        self.last_failure = None
+        self.log_failed = False
         self.turns.clear()
         self.calls.clear()
         self.retrieval = Retrieval(self.settings.rag, self.calls)
@@ -103,6 +126,7 @@ class Session:
 
     async def _reply(self, text):
         self.retrieval.begin(text)
+        self.display_result = None
         try:
             plan = decide(text, self.state)
         except Clarify as exc:
@@ -135,11 +159,29 @@ class Session:
             self.focus = items[0] if len(items) == 1 and "product_id" in items[0] else None
             return render_result(result, plan)
         if self.focus and re.search("它|价格|重量|多重|多少钱", text):
+            self.display_result = self.focus
             return render_result(self.focus, plan)
         self.focus = None
         if re.search(r"[CLcl][0-9]{3}|[0-9]\s*(?:元|块)|[¥￥]|可直装|不兼容", answer):
             return "没有可核实的商品查询结果，请提供具体商品编号。"
         return answer
+
+    def _outcome(self):
+        if self.guard.plan.message:
+            return "out_of_scope" if "out_of_scope" in self.guard.plan.intents else "clarify"
+        result = self.guard.result or {}
+        if result.get("total") == 0:
+            return "empty"
+        if "error" in result:
+            return "tool_error"
+        if self.retrieval.last_error and not self.retrieval.sources:
+            return "partial" if result else "no_evidence"
+        return "ok"
+
+    def _save(self, metrics):
+        if self.settings.log_events:
+            self.log_failed |= not Recorder.save(metrics, self.session_id, self.settings.rag,
+                                                  self.calls, self.retrieval.sources)
 
     async def ask(self, text):
         text = text.strip()
@@ -149,17 +191,29 @@ class Session:
             raise RuntimeError("上轮请求尚未完成。")
         self.busy = True
         self.calls.clear()
-        start = perf_counter()
+        self.last_failure = None
+        recorder = Recorder(self.settings.model if self.settings.mode == "deepseek" else "mock")
         try:
-            answer = await asyncio.wait_for(self._reply(text), self.settings.timeout)
+            with recorder.active():
+                answer = await asyncio.wait_for(self._reply(text), self.settings.timeout)
             self.state = self.guard.finish(self.state)
-            turn = Turn(text, answer, tuple(self.calls), round((perf_counter() - start) * 1000),
-                        tuple(self.retrieval.sources.values()), self.guard.plan.intents, self.state)
+            result = self.guard.result or self.display_result or {}
+            products = result.get("items", [result] if "product_id" in result else [])
+            metrics = recorder.finish(self._outcome())
+            turn = Turn(text, answer, tuple(self.calls), round(metrics.elapsed_ms),
+                        tuple(self.retrieval.sources.values()), self.guard.plan.intents, self.state,
+                        tuple(deepcopy(products)), metrics)
             self.turns.append(turn)
+            self._save(metrics)
             return turn
-        except (Exception, asyncio.CancelledError):
-            # The SDK may have appended partial tool messages. Drop them on failure.
+        except (Exception, asyncio.CancelledError) as exc:
+            metrics = recorder.finish("failed", failure_kind(exc))
+            self._save(metrics)
+            failed = self.log_failed
+            # Only retain safe diagnostics across a backend reset.
             self.reset()
+            self.last_failure = metrics
+            self.log_failed = failed
             raise
         finally:
             self.busy = False
