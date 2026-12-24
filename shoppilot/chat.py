@@ -76,20 +76,22 @@ class Session:
         self.settings = settings
         self.http_client = http_client
         self.turns = []
-        self.calls = []
         self.busy = False
         self.reset()
 
     def _trace(self, tool):
+        # A cancelled SDK task must never append to a replacement session.
+        guard, calls = self.guard, self.calls
+
         @wraps(tool)
         def traced(*args, **kwargs):
             with measure("catalog"):
-                result = self.guard.execute(tool, args, kwargs)
+                result = guard.execute(tool, args, kwargs)
             ids = [p["product_id"] for p in result.get("items", [])]
             ids.extend(result[k] for k in ("product_id", "camera_id", "lens_id") if k in result)
             status = result.get("error") or result.get("status") or (
                 "EMPTY" if result.get("total") == 0 else "OK")
-            self.calls.append((tool.__name__, ",".join(ids) or "-", status))
+            calls.append((tool.__name__, ",".join(ids) or "-", status))
             return result
         return traced
 
@@ -111,7 +113,7 @@ class Session:
         self.last_failure = None
         self.log_failed = False
         self.turns.clear()
-        self.calls.clear()
+        self.calls = []
         self.retrieval = Retrieval(self.settings.rag, self.calls)
         self.state = ShoppingState()
         self.focus = None
@@ -174,6 +176,8 @@ class Session:
             return "empty"
         if "error" in result:
             return "tool_error"
+        if not result and self.guard.plan.action in TARGET:
+            return "clarify"
         if self.retrieval.last_error and not self.retrieval.sources:
             return "partial" if result else "no_evidence"
         return "ok"
@@ -222,6 +226,13 @@ class Session:
 def describe_error(exc):
     if isinstance(exc, ImportError):
         return "缺少依赖，请执行 python -m pip install -r requirements.txt"
-    if isinstance(exc, TimeoutError):
+    reason = failure_kind(exc)
+    if reason == "timeout":
         return "请求超时，会话已重置。"
+    if reason == "provider_error":
+        return "模型服务暂时不可用，请稍后重试。"
+    if reason == "auth":
+        return "模型服务认证失败，请检查本地 API 密钥。"
+    if reason == "rate_limit":
+        return "模型服务请求过于频繁，请稍后重试。"
     return f"请求失败（{type(exc).__name__}），请检查网络、模型名及本地配置。"

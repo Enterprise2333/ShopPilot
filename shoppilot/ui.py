@@ -11,7 +11,7 @@ STYLE = """
 .stMainBlockContainer{max-width:1060px;padding:3.2rem 3.5rem 6rem}
 [data-testid="stHeader"]{background:transparent}
 [data-testid="stSidebar"]{border-right:1px solid #e3ebe7}
-[data-testid="stSidebarUserContent"]{padding-top:2.5rem}
+[data-testid="stSidebarUserContent"]{padding-top:1.2rem}
 [data-testid="stChatMessage"]{border-radius:18px;padding:1.1rem}
 [data-testid="stChatInput"]{border:1px solid #cdded8;border-radius:18px;padding:6px}
 .sp-brand{display:flex;align-items:center;gap:10px;font:750 25px/1.2 system-ui;letter-spacing:-1.1px;margin:0 0 12px}
@@ -19,7 +19,7 @@ STYLE = """
 .sp-hero{position:relative;overflow:hidden;border-radius:22px;background:#e7f2ea;margin:4px 0 12px}
 .sp-hero img{display:block;width:100%}
 .sp-hero div{position:absolute;top:50%;transform:translateY(-50%);left:5%;width:56%}
-.sp-hero label,.sp-label{font:700 11px/1.6 system-ui;letter-spacing:2px;color:#28725e}
+.sp-hero label{font:700 11px/1.6 system-ui;letter-spacing:2px;color:#28725e}
 .sp-hero strong{display:block;font-size:clamp(22px,2.5vw,36px);letter-spacing:-.8px;line-height:1.45;color:#123e34;margin:8px 0}
 .sp-hero small{font-size:14px;line-height:1.7;color:#375c50}
 .sp-note{font-size:13px;color:#526e66;line-height:1.75}
@@ -47,19 +47,21 @@ div[class*="st-key-sample_"] button{min-height:84px;justify-content:flex-start;t
 div[class*="st-key-sample_"] button:hover{background:#f3f9f6;border-color:#67a48d}
 div[class*="st-key-sample_"] [data-testid="stIconMaterial"]{color:#116756;font-size:25px}
 @media(max-width:1050px){.stMainBlockContainer{padding:3.4rem 1.5rem 6rem}.sp-hero small{font-size:12px}.sp-hero strong{margin:4px 0}}
-@media(max-width:720px){.sp-hero img{height:156px;object-fit:cover;object-position:68% 50%;opacity:.74}.sp-hero div{width:64%}.sp-hero small{display:none}.sp-hero strong{font-size:20px;max-width:8em}.sp-hero label{font-size:9px;letter-spacing:1px}.sp-hero{background:#e7f2ea}.stMainBlockContainer{padding:3.4rem 1rem 5rem}div[class*="st-key-sample_"] button{min-height:54px;padding:12px}}
+@media(max-width:720px){.sp-hero img{height:156px;object-fit:cover;object-position:68% 50%;opacity:.74}.sp-hero div{width:64%}.sp-hero small{display:none}.sp-hero strong{font-size:21px;max-width:7em}.sp-hero label{font-size:9px;letter-spacing:1px}.sp-hero{background:#e7f2ea}.stMainBlockContainer{padding:3.4rem 1rem 5rem}div[class*="st-key-sample_"] button{min-height:54px;padding:12px}}
 </style>
 """
 
-BRAND = """<div class="sp-brand"><b><svg viewBox="0 0 32 32" width="26" height="26"
+_APERTURE = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="26" height="26"
 fill="none" stroke="white" stroke-width="2"><circle cx="16" cy="16" r="13"/>""" + "".join(
-    f'<path transform="rotate({i*60} 16 16)" d="M16 3l7 13"/>' for i in range(6)) + "</svg></b>ShopPilot</div>"
+    f'<path transform="rotate({i*60} 16 16)" d="M16 3l7 13"/>' for i in range(6)) + "</svg>"
+BRAND = ('<div class="sp-brand"><b><img alt="" width="26" height="26" src="data:image/svg+xml;base64,'
+         + b64encode(_APERTURE.encode()).decode() + '"></b>ShopPilot</div>')
 
 
 def hero():
     picture = b64encode(Path(__file__).with_name("landscape.svg").read_bytes()).decode()
     st.html(f"""<div class="sp-hero"><img alt="" src="data:image/svg+xml;base64,{picture}">
-    <div><label>SHOPPILOT &nbsp; / &nbsp; 摄影器材导购</label><strong>这次，想拍点什么？</strong>
+    <div><label>SHOPPILOT &nbsp; / &nbsp; 摄影器材导购</label><strong>这次，<span style="display:inline-block">想拍点什么？</span></strong>
     <small>告诉我拍摄场景、器材和预算，一起挑选合适的装备。</small></div></div>""")
 
 
@@ -146,10 +148,21 @@ def product_view(turn):
         cards(items)
 
 
+RESULTS = {
+    "ok": "已完成", "empty": "没有匹配", "tool_error": "查询失败", "clarify": "需要补充信息",
+    "partial": "部分完成", "no_evidence": "资料不足", "out_of_scope": "超出服务范围",
+}
+INTENTS = {
+    "recommend": "推荐", "detail": "查看详情", "search": "搜索", "consult": "选购咨询",
+    "compatibility": "检查适配", "compare": "对比", "update": "调整条件",
+    "feedback": "偏好反馈", "out_of_scope": "超出服务范围",
+}
+
+
 def diagnostics(turn):
     m = turn.metrics
     with st.expander(f"本轮详情　·　{m.elapsed_ms:.1f} ms　·　{len(turn.tools)} 次工具调用"):
-        st.caption(f"请求 {m.request_id} · {m.model} · {m.outcome}")
+        st.caption(f"请求 {m.request_id} · {m.model} · {RESULTS.get(m.outcome, m.outcome)}")
         st.markdown(f"**模型** {m.model_ms:.1f} ms　 **检索** {m.retrieval_ms:.1f} ms　 "
                     f"**商品工具** {m.catalog_ms:.1f} ms")
         if m.model_calls:
@@ -163,7 +176,7 @@ def diagnostics(turn):
             st.caption(f"筛选条件 · 版本 {turn.state.version}")
             facts(turn.state)
         if turn.intents:
-            st.caption("识别意图　" + " · ".join(turn.intents))
+            st.caption("识别意图　" + " · ".join(INTENTS.get(i, i) for i in turn.intents))
 
 
 def render(turn, chat):

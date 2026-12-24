@@ -25,6 +25,8 @@ def failure_kind(error):
     code = getattr(error, "status_code", None)
     if code in (401, 403):
         return "auth"
+    if isinstance(code, int) and 500 <= code < 600:
+        return "provider_error"
     if code == 429:
         return "rate_limit"
     if isinstance(error, ConnectionError) or type(error).__name__ in ("APIConnectionError", "ConnectError"):

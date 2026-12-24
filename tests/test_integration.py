@@ -35,6 +35,26 @@ class SDKTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("search_knowledge", names)
                 self.assertIn("search_products", names)
 
+    async def test_interrupted_provider_is_not_retried(self):
+        import httpx
+        requests = []
+
+        def unavailable(req):
+            requests.append(req)
+            return httpx.Response(503, json={"error": {"message": "secret", "type": "server_error"}})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(unavailable)) as client:
+            chat = Session(Settings(mode="deepseek", key="test"), http_client=client)
+            with self.assertRaises(Exception) as captured:
+                await chat.ask("查询 L001")
+            self.assertEqual(captured.exception.status_code, 503)
+            self.assertEqual(len(requests), 1)
+            self.assertEqual(chat.last_failure.failure, "provider_error")
+            self.assertEqual(chat.last_failure.model_calls, 1)
+            self.assertIsNone(chat.last_failure.input_tokens)
+            self.assertFalse(chat.turns)
+            self.assertNotIn("secret", repr(chat.last_failure))
+
     async def test_tool_roundtrip(self):
         import httpx
         requests = []
@@ -152,3 +172,31 @@ class BrowserTests(unittest.TestCase):
             at.button(key="new").click().run()
             self.assertFalse(at.chat_message)
             self.assertFalse(at.session_state.chat.feedback)
+
+    @patch.dict("os.environ", SHOPPILOT_MODE="mock")
+    def test_failure_survives_rerun_without_sending_again(self):
+        from streamlit.testing.v1 import AppTest
+        at = AppTest.from_file("app.py", default_timeout=15).run()
+        with patch("shoppilot.offline.Offline.reply", side_effect=TimeoutError("api-key")) as fail:
+            at.chat_input[0].set_value("L001").run()
+            at.run()
+            self.assertFalse(at.exception)
+            self.assertIn("超时", at.error[0].value)
+            self.assertNotIn("api-key", at.error[0].value)
+            fail.assert_awaited_once()
+        at.button(key="new").click().run()
+        self.assertFalse(at.error)
+        self.assertFalse(at.chat_message)
+
+    @unittest.skipUnless(importlib.util.find_spec("agentscope"), "install agentscope")
+    def test_offline_replay_never_crosses_into_paid_mode(self):
+        from streamlit.testing.v1 import AppTest
+        at = AppTest.from_file("app.py", default_timeout=15)
+        with patch.dict("os.environ", SHOPPILOT_MODE="mock"):
+            at.run()
+        with patch.dict("os.environ", SHOPPILOT_MODE="deepseek", DEEPSEEK_API_KEY="dummy"), \
+                patch("shoppilot.sdk.LiveAgent.reply") as reply:
+            at.button(key="replay").click().run()
+            self.assertFalse(at.exception)
+            self.assertFalse(at.chat_message)
+            reply.assert_not_awaited()

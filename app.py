@@ -19,13 +19,13 @@ DEMO = ("我想买支拍飞机的镜头", "索尼 A7M3，8000 元以内，最好
 
 
 def enqueue(*questions):
-    st.session_state.pending = questions
+    st.session_state.pending = (st.session_state.chat.settings.mode, questions)
 
 
 def new_session(*questions):
+    enqueue(*questions)
     st.session_state.pop("chat", None)
     st.session_state.pop("failure", None)
-    enqueue(*questions)
 
 
 async def submit(session, prompts):
@@ -38,6 +38,7 @@ st.html(STYLE)
 try:
     settings = Settings.load()
     if "chat" not in st.session_state or st.session_state.chat.settings != settings:
+        st.session_state.pop("failure", None)
         st.session_state.chat = Session(settings)
 except ValueError as exc:
     st.error(str(exc))
@@ -62,13 +63,15 @@ with st.sidebar:
     st.divider()
     if settings.mode == "mock":
         st.html('<div class="sp-note"><i class="sp-dot"></i>离线演示 · 无需密钥</div>')
-    st.caption("20 款机身 · 40 款镜头　\n商品、价格与库存均为模拟数据。")
+    st.caption("20 款机身 · 40 款镜头  \n商品、价格与库存均为模拟数据。")
     if settings.log_events:
         st.caption("已开启本地指标日志，不保存对话正文。")
 
 question = st.chat_input("说说想拍什么、手上的器材和预算…", max_chars=2000)
 # Consume events before any side effect. Feedback and display reruns have no pending prompts.
-prompts = st.session_state.pop("pending", ())
+mode, prompts = st.session_state.pop("pending", (None, ()))
+if mode != settings.mode or (len(prompts) > 1 and settings.mode != "mock"):
+    prompts = ()
 if question and question.strip():
     prompts = (question,)
 if prompts:
