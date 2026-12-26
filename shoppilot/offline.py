@@ -3,7 +3,6 @@ import re
 
 from .guard import TARGET
 from .shopping import EXAMPLE
-from .retrieval import NO_EVIDENCE
 
 FIT = {"compatible": "可直装，覆盖完整画幅", "mount_mismatch": "卡口不匹配",
        "unknown": "缺少适配数据，无法确认", "crop_required": "同卡口，需要裁切"}
@@ -36,20 +35,9 @@ class Offline:
 
     async def reply(self, message):
         previous, self.last = self.last, None
-        cmd, *args = message.split()
-        kb = self.retrieval
         plan = self.guard.plan
         if plan.action == "consult":
-            if kb.mode == "disabled":
-                return "选购指南已关闭，仍可查询商品。"
-            if kb.mode == "agentic":
-                await kb.search_knowledge(" ".join(args) if cmd == "知识" else message)
-            if kb.last_error == "KB_UNAVAILABLE":
-                return "选购指南暂时不可用，仍可查询商品。"
-            if not kb.sources:
-                return NO_EVIDENCE
-            best = next(iter(kb.sources.values()))
-            return f"《{best['title']}》[{best['chunk_id']}]\n{best['text']}"
+            return await self.retrieval.consult(message)
         if plan.action in TARGET:
             result = self.guard.run_planned(self.tools)
         else:

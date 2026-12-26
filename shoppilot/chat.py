@@ -152,6 +152,9 @@ class Session:
                    "required_tool": TARGET.get(plan.action), "version": plan.state.version}
         answer = await self.backend.reply(text + "\n已确认的选购条件 " +
                                           json.dumps(context, ensure_ascii=False))
+        if plan.action == "consult":
+            self.focus = None
+            return await self.retrieval.consult(text, answer)
         # Model output cannot override the displayed order, prices, or fit.
         result = self.guard.result
         if result is None and plan.action in TARGET:
@@ -171,6 +174,8 @@ class Session:
     def _outcome(self):
         if self.guard.plan.message:
             return "out_of_scope" if "out_of_scope" in self.guard.plan.intents else "clarify"
+        if self.guard.plan.action == "consult" and not self.retrieval.sources:
+            return "no_evidence"
         result = self.guard.result or {}
         if result.get("total") == 0:
             return "empty"

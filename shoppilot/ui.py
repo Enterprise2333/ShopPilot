@@ -69,7 +69,7 @@ def facts(state):
     opts = state.filters
     rows = []
     names = {"category": "品类", "camera_id": "搭配机身", "query": "用途", "brand": "品牌",
-             "mount": "卡口", "condition": "成色", "max_price": "预算上限", "min_price": "最低价格",
+             "mount": "卡口", "sensor": "画幅", "condition": "成色", "max_price": "预算上限", "min_price": "最低价格",
              "target_price": "目标价格", "max_weight_g": "限重", "original": "原厂",
              "prefer_light": "轻便优先", "unlimited": "不限预算", "limit": "展示数量"}
     for key, label in names.items():

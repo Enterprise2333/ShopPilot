@@ -42,6 +42,8 @@ class ProductGuard:
             name = tool.__name__
             if tool not in ALLOWED or self.stopped or len(self.seen) >= 5:
                 return {"error": "STOP"}
+            if self.plan.action == "consult":
+                return {"error": "WRONG_TOOL", "required": "search_knowledge"}
             try:
                 bound = inspect.signature(tool).bind(*args, **kwargs)
             except TypeError:

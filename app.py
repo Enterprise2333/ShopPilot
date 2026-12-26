@@ -67,13 +67,17 @@ with st.sidebar:
     if settings.log_events:
         st.caption("已开启本地指标日志，不保存对话正文。")
 
+# A chat_input event originated on the previous render, before settings were reloaded.
+displayed_mode = st.session_state.get("displayed_mode")
+st.session_state.displayed_mode = settings.mode
 question = st.chat_input("说说想拍什么、手上的器材和预算…", max_chars=2000)
 # Consume events before any side effect. Feedback and display reruns have no pending prompts.
 mode, prompts = st.session_state.pop("pending", (None, ()))
-if mode != settings.mode or (len(prompts) > 1 and settings.mode != "mock"):
-    prompts = ()
 if question and question.strip():
-    prompts = (question,)
+    mode, prompts = displayed_mode, (question,)
+if prompts and (mode != settings.mode or (len(prompts) > 1 and settings.mode != "mock")):
+    prompts = ()
+    st.warning("运行模式已更改，刚才的消息没有发送。请确认当前模式后重新提交。")
 if prompts:
     st.session_state.pop("failure", None)
     try:

@@ -37,7 +37,7 @@ class Decision:
     message: str = ""
 
 
-TEXT_FIELDS = {"category", "camera_id", "query", "condition", "brand", "mount"}
+TEXT_FIELDS = {"category", "camera_id", "query", "condition", "brand", "mount", "sensor"}
 NUMBER_FIELDS = {"max_price", "min_price", "target_price", "max_weight_g", "limit"}
 FIELDS = TEXT_FIELDS | NUMBER_FIELDS | {"prefer_light", "original", "unlimited"}
 
@@ -68,6 +68,7 @@ def update_shopping_state(state, *, version, changes, remove=(), inferred=(), fr
     opts = {k: v for k, (v, src) in slots.items()}
     if (opts.get("category") not in ("camera", "lens")
             or opts.get("condition", "new") not in ("new", "used")
+            or opts.get("sensor", "FF") not in ("FF", "APS-C")
             or not 1 <= opts.get("limit", 3) <= 10 or opts.get("target_price") == 0
             or opts.get("min_price", 0) > opts.get("max_price", 10**9)):
         raise Clarify("请核对品类、成色、金额范围和返回数量。")
@@ -98,11 +99,19 @@ def search_args(state):
 ORDINAL = re.compile(r"第\s*([一二三四五六七八九十]|[0-9]+)\s*[款个支台件]?")
 CODE = re.compile(r"(?<![A-Za-z0-9])[CL][0-9]{3}(?![A-Za-z0-9])", re.I)
 MONEY = re.compile(
-    r"(?P<prefix>不超过|不高于|最多|上限|不低于|至少|最低|预算|限|低于|不到|高于|超过|大约|约)?"
+    r"(?P<prefix>不超过|不高于|最多|最高|上限|不低于|至少|最低|预算|限|低于|不到|高于|超过|大约|约)?"
     r"(?:提高到|降到|调整为|改为|改成|为|到|是|在|至|[:：=])?"
     r"(?<![A-Za-z0-9.])(?P<n>[0-9]+(?:\.[0-9]+)?)(?P<unit>万|千|[kK](?![gG]))?"
     r"(?P<currency>元|块)?(?P<suffix>以内|以下|以上|左右|上下)?(?![A-Za-z0-9.克斤])")
 WEIGHT = re.compile(r"(?<![A-Za-z0-9.])([0-9]+(?:\.[0-9]+)?)(千克|公斤|kg|克|g)(?![A-Za-z])", re.I)
+SENSOR = re.compile(r"全画幅|半画幅|APS-?C|(?<![a-z])FF(?![a-z])", re.I)
+
+
+def normalize(text):
+    compact = re.sub(r"\s+", "", text)
+    # Match the whole negated operator before the positive suffix (超过/高于).
+    compact = re.sub(r"(?:不能|不得|不要|不可|不允许|不应|别|不)(?:超过|超出|高于|超)", "不超过", compact)
+    return re.sub(r"(?:不能|不得|不要|不可|不应|别)低于", "不低于", compact)
 
 
 def resolve(text, state):
@@ -144,12 +153,15 @@ def numeric_changes(text, previous=None):
         raise Clarify("请用人民币元和克或千克填写金额与限重，数字间不要加分隔符。")
     if re.search(r"(?:不要|不是|不想要)(?:预算)?[0-9]", text):
         raise Clarify("请直接告诉我新的预算或限重。")
+    if "限重" in text and "max_weight_g" not in remove and not WEIGHT.search(text):
+        raise Clarify("请使用数字和重量单位，例如“限重 1200 克”。")
     for m in WEIGHT.finditer(text):
         grams = amount(m[1], 1000 if m[2].lower() in ("kg", "公斤", "千克") else 1)
-        if re.search(r"至少|以上|左右|不低于|高于", text[max(m.start()-4, 0):m.end()+2]):
+        if (re.search(r"(?:至少|最低|不低于|(?<!不)(?:高于|超过))$", text[:m.start()])
+                or text[m.end():].startswith(("以上", "左右"))):
             raise Clarify("重量只支持上限，请指定最多多少克。")
         put("max_weight_g", grams - int(text[:m.start()].endswith("低于")))
-    rest = WEIGHT.sub("", text)
+    rest = WEIGHT.sub("，", text)
     for m in MONEY.finditer(rest):
         if not any(m[k] for k in ("prefix", "unit", "currency", "suffix")) and not (
                 m[0] == rest or ("预算" in rest and len(m["n"]) >= 3)):
@@ -176,7 +188,7 @@ def numeric_changes(text, previous=None):
 
 COMMAND_FIELDS = {"预算": "max_price", "最低": "min_price", "目标": "target_price",
           "限重": "max_weight_g", "数量": "limit", "机身": "camera_id",
-          "品牌": "brand", "卡口": "mount", "成色": "condition"}
+          "品牌": "brand", "卡口": "mount", "成色": "condition", "画幅": "sensor"}
 STATES = {"全新": "new", "二手": "used"}
 EXAMPLE = "搜索 镜头 拍飞机 预算=8000 机身=C001 轻便"
 
@@ -196,6 +208,8 @@ def filters(words):
                 raise ValueError
             if field == "condition":
                 value = STATES.get(value, value)
+            elif field == "sensor":
+                value = {"全画幅": "FF", "半画幅": "APS-C", "APSC": "APS-C"}.get(value.upper(), value.upper())
             elif field not in ("camera_id", "brand", "mount"):
                 if not re.fullmatch(r"[0-9]+", value):
                     raise ValueError
@@ -218,24 +232,34 @@ def decide(text, state):
             raise Clarify(f"请用空格分隔条件，每项只写一次。例如「{EXAMPLE}」。") from None
         new = update_shopping_state(state, version=state.version, changes=opts, fresh=True)
         return Decision(new, ("search",), "search")
-    compact = re.sub(r"\s+", "", text).replace("不要超过", "不超过")
+    compact = normalize(text)
     if re.search("下单|付款|支付|购买链接|代购|查订单|退货退款", compact):
         return Decision(state, ("out_of_scope",), message="这里只提供选购建议和模拟商品查询，无法办理交易。")
+    shopping = re.search(
+        r"想买|推荐|找一|选一|预算|以内|以上|以下|左右|元|全新|二手|原厂|轻便|轻一|轻点|太重|太贵|"
+        r"限重|公斤|千克|克|kg|换成|换机身|换个机身|不超过|低于|高于|最低|最多|至少|限[0-9]|"
+        r"不限|品牌|只要|只看|仅限|最高|取消画幅|[0-9]+[gG]$", compact)
     if cmd == "知识" or (cmd not in ("详情", "兼容", "对比") and not CODE.search(text)
-                       and re.search("焦距|画幅|光圈|景深|裁切|如何选|怎么选", compact)
-                       and not re.search("预算|以内|推荐|想买", compact)):
+                       and not ORDINAL.search(text) and not shopping
+                       and re.search("焦距|画幅|光圈|景深|裁切|如何选|怎么选", compact)):
         return Decision(state, ("consult",), "consult")
     refs = resolve(compact, state)
     codes = tuple(c.upper() for c in CODE.findall(text))
     ordered = tuple(code for _, code in sorted(
         [(m.start(), code) for m, code in zip(ORDINAL.finditer(text), refs)]
         + [(m.start(), code) for m, code in zip(CODE.finditer(text), codes)]))
-    if cmd == "兼容" or re.search("兼容|能装|适配|能用吗", compact):
+    seeking_lens = (shopping and "镜头" in compact and not refs
+                    and not any(code.startswith("L") for code in codes))
+    if cmd == "兼容" or (not seeking_lens and re.search("兼容|能装|适配|能用吗", compact)):
         ids = codes + refs
+        if "A7M3" in compact.upper() and "C001" not in ids:
+            ids = ("C001", *ids)
         if len(ids) == 1 and ids[0].startswith("L") and state.filters.get("camera_id"):
             ids = (state.filters["camera_id"], *ids)
         if len(ids) == 2 and ids[0].startswith("L") and ids[1].startswith("C"):
             ids = ids[::-1]
+        if len(ids) != 2:
+            raise Clarify("请提供一台机身和一支镜头的编号，例如「兼容 C001 L001」。")
         return Decision(state, ("compatibility",), "compatibility", ids)
     if re.search("对比|比较|区别", compact):
         ids = ordered
@@ -245,6 +269,8 @@ def decide(text, state):
             raise Clarify("请指定要比较的两款或更多商品。")
         return Decision(state, ("compare",), "compare", ids)
     if cmd == "详情":
+        if not words:
+            raise Clarify("请指定要查看的商品编号或序号。")
         return Decision(state, ("detail",), "details", ordered if refs else tuple(words))
     pending_camera = state.filters.get("category") == "lens" and not state.filters.get("camera_id")
     if len(codes) == 1 and not refs and (codes[0].startswith("L")
@@ -256,15 +282,14 @@ def decide(text, state):
     if refs and not re.search("太重|太贵|预算|不要|轻点|换成", compact):
         return Decision(state, ("detail",), "details", refs)
 
-    changing_camera = bool(codes and re.search("换成|换为|改成|机身改|机身换", compact))
-    shopping = changing_camera or re.search(
-        r"想买|推荐|找一|选一|预算|以内|以上|以下|左右|元|全新|二手|原厂|轻便|轻一|轻点|太重|太贵|"
-        r"限重|公斤|千克|克|kg|换成机身|换成镜头|换机身|换个机身|不超过|低于|高于|最低|最多|至少|"
-        r"不限|品牌|只要|只看|[0-9]+[gG]$", compact)
+    # When filling the camera slot, “机身 C005” names the body to pair with a lens.
+    changing_camera = any(code.startswith("C") for code in codes) and (
+        bool(re.search("换成|换为|改成|机身改|机身换", compact))
+        or (state.filters.get("category") == "lens" and bool(re.search("机身|相机", compact))))
     if not changing_camera and re.search("机身换成|换机身为|机身改成", compact) and "A7M3" not in compact.upper():
         raise Clarify("请提供新机身的商品编号，例如 C005。")
-    if not shopping and not (state.filters and (compact.isdigit() or "A7M3" in compact.upper()
-                                              or (codes and not state.results))):
+    if not (shopping or changing_camera or (state.filters and (
+            compact.isdigit() or "A7M3" in compact.upper() or (codes and not state.results)))):
         return Decision(state, ("detail",) if codes or "它" in compact else ())
     category = state.filters.get("category")
     if (changing_camera or "镜头" in compact or "A7M3" in compact.upper()
@@ -274,7 +299,7 @@ def decide(text, state):
         category = "camera"
     if not category:
         return Decision(state, ("update",), message="请先说明要选机身还是镜头。")
-    raw = re.sub(r"\s+", "", CODE.sub("", ORDINAL.sub("", text))).replace("不要超过", "不超过")
+    raw = normalize(CODE.sub("", ORDINAL.sub("", text)))
     raw = re.sub("A7M3", "", raw, flags=re.I)
     previous = state.filters if category == state.filters.get("category") else {}
     delta, remove = numeric_changes(raw, previous.get("max_price"))
@@ -289,7 +314,7 @@ def decide(text, state):
         if cameras:
             delta["camera_id"] = cameras.pop()
         if "原厂" in compact:
-            if re.search("不限原厂|不要求原厂|取消原厂", compact):
+            if re.search("不限原厂|不要求原厂|取消原厂|不需要原厂|不用原厂|原厂不限", compact):
                 remove.add("original")
             elif "不要原厂" in compact:
                 raise Clarify("请明确需要哪个副厂品牌。")
@@ -302,12 +327,19 @@ def decide(text, state):
     for brand, names in (("Sony", "索尼|Sony"), ("Canon", "佳能|Canon"),
                          ("Nikon", "尼康|Nikon"), ("Fuji", "富士|Fuji"),
                          ("Lumix", "松下|Lumix"), ("Optix", "Optix")):
-        if re.search(rf"(?:只要|品牌|只看|限定)(?:{names})(?!A7M3)", compact, re.I):
+        if re.search(rf"(?:只要|品牌(?:是|为|=)?|只看|限定|仅限)(?:{names})(?!A7M3)", compact, re.I):
             if "brand" in delta:
                 raise Clarify("请确认一个品牌。")
             delta["brand"] = brand
     if re.search("品牌(?:是|为|=)?[a-zA-Z]+", compact) and "brand" not in delta:
         raise Clarify("请确认目录中的品牌名称。")
+    sensors = {"FF" if s.upper() in ("全画幅", "FF") else "APS-C" for s in SENSOR.findall(compact)}
+    if re.search("不限画幅|画幅不限|取消画幅", compact):
+        remove.add("sensor")
+    elif sensors:
+        if len(sensors) > 1 or re.search(rf"(?:不要|不买|排除|不考虑|不用|不需要)(?:{SENSOR.pattern})", compact, re.I):
+            raise Clarify("请确认要选全画幅还是 APS-C。")
+        delta["sensor"] = sensors.pop()
     scenes = sorted(set(tokens(compact)) & (SCENES | {"长焦", "微距", "广角", "定焦", "变焦"}))
     if scenes:
         delta["query"] = " ".join(scenes)

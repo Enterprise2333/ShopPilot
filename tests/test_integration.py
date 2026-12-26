@@ -200,3 +200,22 @@ class BrowserTests(unittest.TestCase):
             self.assertFalse(at.exception)
             self.assertFalse(at.chat_message)
             reply.assert_not_awaited()
+
+    @unittest.skipUnless(importlib.util.find_spec("agentscope"), "install agentscope")
+    def test_manual_input_requires_the_displayed_mode(self):
+        from streamlit.testing.v1 import AppTest
+        at = AppTest.from_file("app.py", default_timeout=15)
+        with patch.dict("os.environ", SHOPPILOT_MODE="mock"):
+            at.run()
+        with patch.dict("os.environ", SHOPPILOT_MODE="deepseek", DEEPSEEK_API_KEY="dummy"), \
+                patch("shoppilot.sdk.LiveAgent.reply", return_value="test") as reply:
+            at.chat_input[0].set_value("离线消息 L001").run()
+            self.assertFalse(at.exception)
+            self.assertTrue(any("没有发送" in w.value for w in at.warning))
+            self.assertFalse(at.chat_message)
+            at.run()
+            reply.assert_not_awaited()
+            at.chat_input[0].set_value("查询 L002").run()
+            reply.assert_awaited_once()
+            self.assertNotIn("离线消息", reply.await_args.args[0])
+            self.assertIn("L002", at.text[-1].value)

@@ -9,7 +9,7 @@ from .seed import APP_ID, DB, VERSION, initialize
 
 # Query text is for relevance only. Never treat explicit limits as optional words.
 CONSTRAINT = re.compile(
-    r"预算|限重|以内|以下|以上|不超|不低|至多|至少|低于|高于|全新|二手|卡口|成色|"
+    r"预算|限重|以内|以下|以上|不超|不低|至多|至少|低于|高于|全新|二手|卡口|成色|画幅|APS-?C|\bFF\b|"
     r"[=＝<>≤≥元克¥￥]|(?<![a-z0-9])(?:c[0-9]{3}|[0-9]{4,}|[0-9]+(?:kg|g|块|万))"
     r"(?![a-z0-9])", re.I,
 )
@@ -109,7 +109,7 @@ def search_products(category: str, query: str = "", max_price: int | None = None
                     camera_id: str = "", brand: str = "", condition: str = "",
                     max_weight_g: int | None = None, target_price: int | None = None,
                     prefer_light: bool = False, limit: int = 3, mount: str = "",
-                    min_price: int = 0) -> dict:
+                    min_price: int = 0, sensor: str = "") -> dict:
     """搜索有库存的模拟摄影商品。只给出符合条件的结果，不自动放宽约束。
 
     Args:
@@ -125,6 +125,7 @@ def search_products(category: str, query: str = "", max_price: int | None = None
         limit: 返回数量 1–10。
         mount: 卡口代码 E、RF、Z、L 或 X。
         min_price: 价格下限，人民币整数元。
+        sensor: 商品标注的画幅，FF 或 APS-C，空字符串不限。
     """
     if not all(isinstance(x, str) and len(x) <= 120
                for x in (category, query, camera_id, brand, condition, mount)):
@@ -133,7 +134,8 @@ def search_products(category: str, query: str = "", max_price: int | None = None
         return {"error": "USE_STRUCTURED_FILTERS"}
     if any(x and not x.strip() for x in (brand, mount)):
         return {"error": "INVALID_FILTER"}
-    if category not in ("lens", "camera") or condition not in ("", "new", "used"):
+    if (category not in ("lens", "camera") or condition not in ("", "new", "used")
+            or sensor not in ("", "FF", "APS-C")):
         return {"error": "INVALID_FILTER"}
     if (type(limit) is not int or not 1 <= limit <= 10 or type(prefer_light) is not bool
             or type(min_price) is not int or not 0 <= min_price <= 10**9
@@ -146,7 +148,8 @@ def search_products(category: str, query: str = "", max_price: int | None = None
     args = [category, min_price]
     for expr, value in [("price_cny<=?", max_price), ("weight_g<=?", max_weight_g),
                         ("brand=? COLLATE NOCASE", brand.strip()),
-                        ("condition=?", condition), ("mount=? COLLATE NOCASE", mount.strip())]:
+                        ("condition=?", condition), ("format=?", sensor),
+                        ("mount=? COLLATE NOCASE", mount.strip())]:
         if value is not None and value != "":
             conditions.append(expr)
             args.append(value)

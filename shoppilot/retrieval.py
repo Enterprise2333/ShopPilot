@@ -23,6 +23,26 @@ class Retrieval:
         self.last_error = None
         self.budget_only = bool("预算" in question and BUDGET.fullmatch(question))
 
+    async def consult(self, question, answer=""):
+        """Ground explicit guide questions even when the model skipped its tool."""
+        if self.mode == "disabled":
+            return "选购指南已关闭，仍可查询商品。"
+        if self.mode == "agentic" and not self.seen:
+            parts = question.split(maxsplit=1)
+            query = parts[1] if len(parts) == 2 and parts[0] == "知识" else question
+            await self.search_knowledge(query[:300])
+            # The model did not see these passages, even if it guessed a valid ID.
+            answer = ""
+        if not self.sources:
+            if self.last_error == "KB_UNAVAILABLE":
+                return "选购指南暂时不可用，仍可查询商品。"
+            return NO_EVIDENCE
+        citations = set(re.findall(r"\[([^\[\]\n]+)\]", answer))
+        if citations and citations.issubset(self.sources):
+            return answer
+        best = next(iter(self.sources.values()))
+        return f"《{best['title']}》[{best['chunk_id']}]\n{best['text']}"
+
     def check_answer(self, answer):
         # Model text is not a source of truth for provenance.
         cited = set(re.findall(r"\[([a-zA-Z0-9_-]+-[0-9]+)\]", answer))
