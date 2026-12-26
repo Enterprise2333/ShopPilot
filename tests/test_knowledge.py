@@ -64,6 +64,7 @@ class IndexTests(unittest.TestCase):
     def test_lexical_examples(self):
         kb = KnowledgeBase(backend="lexical")
         for q, name in [("等效焦距", "focal"), ("拍飞机", "aviation"), ("旅行轻便", "travel"),
+                        ("全画幅和 APS-C 有什么区别", "format"), ("镜头的卡口", "format"),
                         ("卡口", "format"), ("最大光圈", "basics")]:
             self.assertEqual(kb.search(q)[0]["doc_id"], name)
         self.assertEqual(kb.search("怎么煮咖啡"), [])

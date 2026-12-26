@@ -67,7 +67,8 @@ def valid_vector(vector, backend):
 
 
 def keywords(text):
-    return set(tokens(text)) - COMMON
+    # Do not score accidental bigrams spanning connectors, e.g. 幅和 in 全画幅和 APS-C.
+    return set(tokens(re.sub("[和与的]", " ", text))) - COMMON
 
 
 class KnowledgeBase:
@@ -79,7 +80,7 @@ class KnowledgeBase:
             backend = "bge" if embedding.installed() else "lexical"
         self.backend = backend
         self.cache = root / "index" / f"{backend}.json"
-        self.model = embedding.REVISION if backend == "bge" else "lexical-v2"
+        self.model = embedding.REVISION if backend == "bge" else "lexical-v3"
 
     def sync(self):
         # Source files are authoritative. Reuse vectors only, never stale text.

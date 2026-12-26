@@ -68,6 +68,7 @@ class Constraints(unittest.IsolatedAsyncioTestCase):
         chat = Session(Settings())
         t = await chat.ask("只要5000元以内的全画幅机身")
         self.assertFalse(t.products)
+        self.assertIn("全画幅", t.answer)
         self.assertEqual(t.metrics.outcome, "empty")
         t = await chat.ask("预算提高到8000元，品牌为佳能")
         self.assertEqual(t.state.results, ("C005",))

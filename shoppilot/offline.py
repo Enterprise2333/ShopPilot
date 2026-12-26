@@ -69,8 +69,20 @@ def render_result(result, plan):
     if not items:
         opts = plan.state.filters
         limits = [opts["camera_id"]] if opts.get("camera_id") else []
+        if opts.get("query"):
+            limits.append(opts["query"])
+        if opts.get("sensor"):
+            limits.append("全画幅" if opts["sensor"] == "FF" else "APS-C")
+        if opts.get("brand"):
+            limits.append(opts["brand"])
+        if opts.get("mount"):
+            limits.append(f"{opts['mount']} 卡口")
+        if "min_price" in opts:
+            limits.append(f"不低于 {opts['min_price']} 元")
         if "max_price" in opts:
             limits.append(f"不超过 {opts['max_price']} 元")
+        if "max_weight_g" in opts:
+            limits.append(f"不超过 {opts['max_weight_g']} 克")
         if opts.get("original"):
             limits.append("原厂")
         if opts.get("condition"):
