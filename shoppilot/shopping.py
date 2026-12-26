@@ -160,7 +160,7 @@ def numeric_changes(text, previous=None):
         if (re.search(r"(?:至少|最低|不低于|(?<!不)(?:高于|超过))$", text[:m.start()])
                 or text[m.end():].startswith(("以上", "左右"))):
             raise Clarify("重量只支持上限，请指定最多多少克。")
-        put("max_weight_g", grams - int(text[:m.start()].endswith("低于")))
+        put("max_weight_g", grams - int(text[:m.start()].endswith(("低于", "不到"))))
     rest = WEIGHT.sub("，", text)
     for m in MONEY.finditer(rest):
         if not any(m[k] for k in ("prefix", "unit", "currency", "suffix")) and not (

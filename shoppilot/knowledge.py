@@ -114,7 +114,9 @@ class KnowledgeBase:
                 os.replace(handle.name, self.cache)
         return docs, vectors
 
-    def search(self, query):
+    def search(self, query, *, limit=4):
+        if not 1 <= limit <= 5:
+            raise ValueError("检索条数应为 1–5")
         docs, vectors = self.sync()
         if not docs:
             return []
@@ -138,7 +140,7 @@ class KnowledgeBase:
         hits.sort(key=lambda d: (-d["score"], d["chunk_id"]))
         if not hits:
             return []
-        return [h for h in hits[:4] if h["score"] >= hits[0]["score"] - .12]
+        return [h for h in hits[:limit] if h["score"] >= hits[0]["score"] - .12]
 
 
 if __name__ == "__main__":

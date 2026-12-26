@@ -50,7 +50,7 @@ class LiveAgent:
         model = MeteredDeepSeek(
             credential=DeepSeekCredential(api_key=settings.key, base_url=settings.url),
             model=settings.model,
-            parameters=DeepSeekChatModel.Parameters(thinking_enable=True),
+            parameters=DeepSeekChatModel.Parameters(thinking_enable=True, temperature=settings.temperature),
             stream=False,
             max_retries=0,
             client_kwargs=options,

@@ -20,12 +20,16 @@ class ProductGuard:
     def begin(self, plan):
         self.plan = plan
         self.seen = set()
+        # Ephemeral, after policy enforcement. Never serialize raw tool arguments to logs.
+        self.executed = []
+        self.used_plan = False
         self.stopped = False
         self.result = None
         self.name = ""
 
     def run_planned(self, tools):
         """Use the exact same approved arguments offline or after an omitted call."""
+        self.used_plan = True
         tool = tools[TARGET[self.plan.action]]
         if self.plan.action == "search":
             return tool(**search_args(self.plan.state))
@@ -78,6 +82,7 @@ class ProductGuard:
             if signature in self.seen:
                 return {"error": "DUPLICATE_CALL"}
             self.seen.add(signature)
+            self.executed.append((name, params))
             result = tool(**params)
             if "error" in result or result.get("total") == 0:
                 self.stopped = True

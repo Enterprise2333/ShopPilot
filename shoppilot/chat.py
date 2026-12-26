@@ -25,6 +25,7 @@ class Settings:
     timeout: int = 60
     rag: str = "agentic"
     log_events: bool = False
+    temperature: float | None = None
 
     def __post_init__(self):
         if self.rag not in ("disabled", "static", "agentic"):
@@ -183,7 +184,8 @@ class Session:
             return "tool_error"
         if not result and self.guard.plan.action in TARGET:
             return "clarify"
-        if self.retrieval.last_error and not self.retrieval.sources:
+        # An optional static lookup with no matches does not invalidate catalog facts.
+        if self.retrieval.last_error == "KB_UNAVAILABLE" and not self.retrieval.sources:
             return "partial" if result else "no_evidence"
         return "ok"
 
