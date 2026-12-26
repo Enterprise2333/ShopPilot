@@ -54,7 +54,7 @@ def product_checks(step, turn, items):
                                     and (body["format"] != "FF" or ref["format"] == "FF"))
     # CLI text and UI cards must agree, including signed comparison deltas.
     if step.items:
-        ids &= tuple(re.findall(r"\b[CL]\d{3}\b", turn.answer)) == step.items
+        ids &= tuple(re.findall(r"[CL]\d{3}", turn.answer)) == step.items
         base = items[step.items[0]]
         quotes = []
         for key in step.items:
@@ -62,9 +62,10 @@ def product_checks(step, turn, items):
             quotes.append(str(ref["price_cny"]))
             if step.tool == "compare_products":
                 quotes.append(f'{ref["price_cny"] - base["price_cny"]:+d}')
-                delta = ref["weight_g"] - base["weight_g"]
-                constraints &= f"{delta:+d} 克" in turn.answer
-        prices &= re.findall(r"([+-]?\d+)\s*元", turn.answer) == quotes
+        if step.tool == "compare_products":
+            weights = [f'{items[k]["weight_g"] - base["weight_g"]:+d}' for k in step.items]
+            constraints &= re.findall(r"([+-]\d+)\s*克", turn.answer) == weights
+        prices &= re.findall(r"([+-]?\d+)\s*元", turn.answer) == quotes and not re.search("[￥¥]", turn.answer)
         if step.tool == "compare_products":
             for p in turn.products:
                 prices &= p.get("price_delta_cny") == p["price_cny"] - base["price_cny"]
@@ -73,7 +74,12 @@ def product_checks(step, turn, items):
         ids &= tuple(re.findall(r"\b[CL]\d{3}\b", turn.answer)) == tuple(step.args.values())
         constraints &= (step.tool, ",".join(step.args.values()), step.fact) in turn.tools
     elif step.outcome == "empty":
-        ids &= not re.search(r"L\d{3}", turn.answer)
+        ids &= all(code == step.slots.get("camera_id") for code in re.findall(r"[CL]\d{3}", turn.answer))
+        bounds = [str(step.slots[k]) for k in ("min_price", "max_price") if k in step.slots]
+        prices &= re.findall(r"(\d+)\s*元", turn.answer) == bounds
+    elif "consult" in step.labels:
+        ids &= not re.search(r"[CL]\d{3}", turn.answer)
+        prices &= not re.search(r"\d\s*元|[¥￥]", turn.answer)
     return ids, prices, constraints
 
 
@@ -90,6 +96,11 @@ def score(step, turn, guard, items, rag):
     cited = citations <= sources and ("consult" not in step.labels or step.source in citations)
     ids, prices, hard = product_checks(step, turn, items)
     state = turn.state
+    # A missing model call must not score as correct because the guard filled it in.
+    raw_args = None
+    if turn.metrics.model_calls and step.tool:
+        raw_args = (not guard.used_plan and names == [step.tool]
+                    and arguments_match(step, guard.proposed))
     expected_slots = set(step.slots.items())
     observed_slots = set(state.filters.items())
     checks = {
@@ -110,8 +121,9 @@ def score(step, turn, guard, items, rag):
                 retrieval=bool(searches) == wanted, retrieval_calls=len(searches),
                 citation=cited if "consult" in step.labels or citations else None,
                 source=checks["source"] if wanted else None,
-                ids=ids if step.tool or turn.products else None,
-                prices=prices if step.items or turn.products else None,
+                ids=ids if step.tool or turn.products or not ids else None,
+                prices=prices if step.items or turn.products or not prices else None,
+                model_catalog_args=raw_args,
                 hard=hard if step.tool in ("search_products", "check_compatibility") or turn.products else None,
                 labels=turn.intents, slots=(len(expected_slots & observed_slots),
                                            len(expected_slots), len(observed_slots)),
@@ -128,7 +140,7 @@ def ratio(num, den):
     return round(num / den, 5) if den else None
 
 
-def aggregate(tasks, rows, rates=None):
+def aggregate(tasks, rows, rates=None, local_rates=None):
     failed = {r["task"] for r in rows if r["failures"]}
     successes = len(tasks) - len(failed)
     groups = {}
@@ -144,7 +156,8 @@ def aggregate(tasks, rows, rates=None):
     active = [v for v in f1.values() if v is not None]
     tp, expected, observed = (sum(r["slots"][i] for r in rows) for i in range(3))
     scores = {}
-    for name in ("tools", "parameters", "retrieval", "citation", "source", "ids", "prices", "hard"):
+    for name in ("tools", "parameters", "model_catalog_args", "retrieval", "citation", "source",
+                 "ids", "prices", "hard"):
         values = [r[name] for r in rows if r.get(name) is not None]
         scores[name] = dict(correct=sum(values), total=len(values), rate=ratio(sum(values), len(values)))
     tokens = {}
@@ -154,11 +167,18 @@ def aggregate(tasks, rows, rates=None):
     cost = None
     if rates and None not in tokens.values():
         cost = (tokens["input_tokens"] * rates[0] + tokens["output_tokens"] * rates[1]) / 1e6
+    total = None
+    if cost is not None and local_rates is not None:
+        total = cost + sum(r.get("retrieval_calls", 0) * local_rates[0] +
+                           r["attempted"] * local_rates[1] for r in rows)
     latencies = {}
     for field in ("elapsed_ms", "model_ms", "retrieval_ms", "catalog_ms"):
         values = [r[field] for r in rows if r.get(field) is not None]
         latencies[field] = {"p50": percentile(values, .50), "p95": percentile(values, .95)}
     return dict(tasks=len(tasks), passed=successes, success=ratio(successes, len(tasks)),
+                meets_targets=(len(tasks) == 100 and successes >= 85 and
+                               all("outcome" in r for r in rows) and
+                               all(scores[k]["rate"] == 1 for k in ("hard", "ids", "prices"))),
                 groups=groups, turns=len(rows), attempted=sum(r["attempted"] for r in rows),
                 intent_macro_f1=ratio(sum(active), len(active)), per_intent=f1,
                 slot_f1=ratio(2 * tp, expected + observed), checks=scores, latency=latencies,
@@ -167,4 +187,5 @@ def aggregate(tasks, rows, rates=None):
                 retrieval_calls=sum(r.get("retrieval_calls", 0) for r in rows),
                 plan_fallbacks=sum(bool(r.get("fallback")) for r in rows), retries=0,
                 **tokens, estimated_api_cny=cost,
-                api_cny_per_success=cost / successes if cost is not None and successes else None)
+                api_cny_per_success=cost / successes if cost is not None and successes else None,
+                total_cny_per_success=total / successes if total is not None and successes else None)

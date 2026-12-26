@@ -39,42 +39,42 @@ async def probe(kb, rag):
     return result
 
 
-async def evaluate(tasks, settings, kb, items, rates=None, *, http_client=None):
+async def evaluate(tasks, settings, kb, items, rates=None, *, local_rates=None, http_client=None):
     rows = []
     stop = False
     for task in tasks:
-        session = Session(settings, http_client=http_client)
-        session.retrieval.kb = kb
-        interrupted = False
+        if not stop:
+            session = Session(settings, http_client=http_client)
+            session.retrieval.kb = kb
         for i, step in enumerate(task.steps, 1):
             row = dict(task=task.id, step=i, expected=step.labels, labels=(),
                        slots=(0, len(step.slots), 0), attempted=False, failures=["skipped"],
                        tools=False, retrieval=False)
             rows.append(row)
-            if interrupted or stop:
+            if stop:
                 continue
             row["attempted"] = True
             try:
                 turn = await session.ask(step.text)
             except Exception:
                 m = session.last_failure
-                if m is None or settings.mode == "mock" or m.failure in ("request_failed", "dependency"):
+                if m is None or settings.mode == "mock":
                     raise
                 row.update(timings(m), failures=[m.failure])
-                interrupted = True
-                stop = m.failure in ("auth", "rate_limit", "provider_error", "connection", "timeout")
+                stop = True
                 continue
             row.update(timings(turn.metrics))
             row.update(score(step, turn, session.guard, items, settings.rag))
-    return dict(summary=aggregate(tasks, rows, rates), rows=rows)
+    return dict(summary=aggregate(tasks, rows, rates, local_rates), rows=rows)
 
 
-async def run(tasks, settings, modes, backend, rates):
+async def run(tasks, settings, modes, backend, rates, local_rates=None):
     report = {}
     for mode in modes:
         with sandbox(backend) as (kb, items):
             local = await probe(kb, mode)
-            group = await evaluate(tasks, replace(settings, rag=mode), kb, items, rates)
+            group = await evaluate(tasks, replace(settings, rag=mode), kb, items, rates,
+                                   local_rates=local_rates)
             group["local_probe"] = local
             if not report:
                 recall = independent_recall(kb)

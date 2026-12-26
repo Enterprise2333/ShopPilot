@@ -22,6 +22,7 @@ class ProductGuard:
         self.seen = set()
         # Ephemeral, after policy enforcement. Never serialize raw tool arguments to logs.
         self.executed = []
+        self.proposed = []
         self.used_plan = False
         self.stopped = False
         self.result = None
@@ -54,6 +55,8 @@ class ProductGuard:
                 return {"error": "BAD_ARGUMENTS"}
             bound.apply_defaults()
             params = dict(bound.arguments)
+            if not self.used_plan:
+                self.proposed.append((name, params.copy()))
             required = TARGET.get(self.plan.action)
             if required and required != name:
                 return {"error": "WRONG_TOOL", "required": required}
